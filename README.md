@@ -36,11 +36,17 @@ restart the runner.
 ## Set up an agent
 
 **1. Make its key.** Sign in to Windmill, open [Connect AI tools](https://windmill.works/app/connect), then *For clients
-without sign-in*, and create a key. Put it in the Keychain. The command asks for it, so it stays out of your shell's
-history:
+without sign-in*, and create a key. It is shown once. Put it in the Keychain, in a Terminal window:
 
 ```sh
-security add-generic-password -a "$USER" -s windmill-agent-dev-1 -w
+security add-generic-password -U -a "$USER" -s windmill-agent-dev-1 -w
+```
+
+It asks for the key twice and shows nothing as you paste, so the key stays out of your shell's history. Check that all
+43 characters arrived:
+
+```sh
+security find-generic-password -s windmill-agent-dev-1 -w | tr -d '\n' | wc -c
 ```
 
 The key opens your whole Windmill account, not one roadmap.
@@ -147,7 +153,7 @@ not accepted, since nobody would answer.
 | It says | What to do |
 |---|---|
 | `keyCommand: it printed no key` | run the command yourself. The Keychain may be locked, or the name differs |
-| `Windmill refused the agent's key` | make a new key and put it in the Keychain under the same name |
+| `Windmill refused the agent's key` | check its length as in step 1. If it is right, make a new key and put it in the Keychain under the same name |
 | `the roadmap's legend has no kind with the agent's label` | the kind was renamed. Change `kind` in the config, or the legend |
 | `its program ended before the session started` | the screen's text follows. Run `claude` or `opencode` once yourself |
 | `its session waits for you` | open its tab in herdr and answer |
