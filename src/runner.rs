@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::claude::{ClaudeCode, Opening};
+use crate::coding_agent::{CodingAgent, Opening};
 use crate::domain::brief::Nudge;
 use crate::domain::errand::{Errand, SessionId};
 use crate::domain::roadmap::{KindLabel, NodeId, Standing, TreeId};
@@ -24,7 +24,7 @@ pub enum RunnerError {
     Worktrees(#[from] WorktreesError),
     #[error(transparent)]
     Errands(#[from] ErrandStoreError),
-    #[error("{}: Claude Code ended before its session started. Its screen says:\n{screen}", node.as_str())]
+    #[error("{}: its program ended before the session started. The screen says:\n{screen}", node.as_str())]
     NotStarted { node: NodeId, screen: String },
     #[error("the roadmap's legend has no kind with the agent's label")]
     KindGone,
@@ -56,7 +56,7 @@ pub struct Runner<R, T> {
     terminals: T,
     worktrees: Worktrees,
     errands: ErrandStore,
-    claude: ClaudeCode,
+    coding_agent: Box<dyn CodingAgent>,
     tree: TreeId,
     kind: KindLabel,
     tellings: HashMap<NodeId, Telling>,
@@ -70,7 +70,7 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
         terminals: T,
         worktrees: Worktrees,
         errands: ErrandStore,
-        claude: ClaudeCode,
+        coding_agent: Box<dyn CodingAgent>,
         tree: TreeId,
         kind: KindLabel,
     ) -> Runner<R, T> {
@@ -79,7 +79,7 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
             terminals,
             worktrees,
             errands,
-            claude,
+            coding_agent,
             tree,
             kind,
             tellings: HashMap::new(),
@@ -166,7 +166,7 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
             let is_lost = matches!(
                 &state,
                 SessionState::NotStarted { screen }
-                    if ClaudeCode::has_lost_conversation(errand.session(), screen)
+                    if self.coding_agent.has_lost_conversation(errand.session(), screen)
             );
             let session = if is_lost { SessionState::Lost } else { state };
             sessions.push((errand, session));
@@ -210,7 +210,7 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
         message: &str,
     ) -> Result<String, RunnerError> {
         let worktree = self.worktrees.open(errand.node()).await?;
-        let launch = self.claude.launch(errand, opening, message, &worktree.folder);
+        let launch = self.coding_agent.launch(errand, opening, message, &worktree.folder);
 
         // On disk before its terminal opens, so a runner that is cut short finds the session again.
         self.errands.save(errand)?;

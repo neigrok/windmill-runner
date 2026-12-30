@@ -376,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn stops_with_what_the_screen_says_when_claude_did_not_start() {
+    fn stops_with_what_the_screen_says_when_its_program_did_not_start() {
         let not_started = SessionState::NotStarted {
             screen: "unknown option".to_owned(),
         };

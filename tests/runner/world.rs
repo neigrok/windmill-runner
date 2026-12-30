@@ -167,14 +167,14 @@ impl World {
     pub async fn start_runner(&self) -> Runner<FakeRoadmaps, FakeTerminals> {
         let tree = TreeId::new("t_0000000000000001").unwrap();
         let clone = self.folder.path().join("clone");
-        let claude = ClaudeCode {
+        let claude = Box::new(ClaudeCode {
             program: PathBuf::from("synthetic-claude"),
             model: "synthetic-model".to_owned(),
             settings: PathBuf::from("/synthetic/permissions.json"),
             permissions: "{}".to_owned(),
             endpoint: "https://example.com/mcp".to_owned(),
             key_command: "synthetic-command".to_owned(),
-        };
+        });
 
         Runner::new(
             FakeRoadmaps(Rc::clone(&self.scene)),

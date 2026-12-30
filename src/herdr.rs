@@ -36,7 +36,7 @@ struct TerminalIn {
     argv: Vec<String>,
     state: LifeIn,
     created_ms: u64,
-    // Whether its program ever said how it is, which Claude Code does once it has started.
+    // Whether its program ever said how it is, which a coding agent does once it has started.
     #[serde(default)]
     reported: bool,
     status: Option<StatusIn>,

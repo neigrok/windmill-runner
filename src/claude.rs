@@ -2,14 +2,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use crate::coding_agent::{CodingAgent, Opening};
 use crate::domain::errand::{Errand, SessionId};
 use crate::terminals::Launch;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Opening {
-    New,
-    Resumed,
-}
 
 // How Claude Code is started: on the subscription, and held to a written list of what it may do.
 pub struct ClaudeCode {
@@ -23,6 +18,12 @@ pub struct ClaudeCode {
 
 impl ClaudeCode {
     const RULES: &'static str = include_str!("rules.md");
+    const LIST: &'static str = "
+# What you may do
+
+This is your list. You may also read files in your folder, and run the common commands that only read, such as `ls`,
+`cat`, `grep`, `git status`, `git log` and `git diff`. Everything else is refused without asking anyone.
+";
     const CONVERSATION_LOST: &'static str = "No conversation found";
 
     // Any of these would take a session off the subscription.
@@ -49,14 +50,10 @@ impl ClaudeCode {
         "CLAUDE_CODE_MESSAGING_TOKEN",
         "CLAUDE_CODE_SESSION_ID",
     ];
+}
 
-    pub fn launch(
-        &self,
-        errand: &Errand,
-        opening: Opening,
-        message: &str,
-        folder: &Path,
-    ) -> Launch {
+impl CodingAgent for ClaudeCode {
+    fn launch(&self, errand: &Errand, opening: Opening, message: &str, folder: &Path) -> Launch {
         let mut arguments = vec!["/usr/bin/env".to_owned()];
         for variable in Self::OTHER_ACCOUNTS.into_iter().chain(Self::OTHER_SESSION) {
             arguments.extend(["-u".to_owned(), variable.to_owned()]);
@@ -73,8 +70,9 @@ impl ClaudeCode {
             "headersHelper": print_headers,
         }}});
         let rules = format!(
-            "{}\n```json\n{}\n```\n",
+            "{}{}\n```json\n{}\n```\n",
             Self::RULES,
+            Self::LIST,
             self.permissions.trim_end()
         );
         let opened_by = match opening {
@@ -114,7 +112,7 @@ impl ClaudeCode {
     }
 
     // Claude Code deletes a conversation after a while, and says this when it is asked to resume it.
-    pub fn has_lost_conversation(session: SessionId, screen: &str) -> bool {
+    fn has_lost_conversation(&self, session: SessionId, screen: &str) -> bool {
         screen.contains(Self::CONVERSATION_LOST) && screen.contains(&session.as_uuid().to_string())
     }
 }
@@ -149,8 +147,9 @@ mod tests {
         );
 
         let rules = format!(
-            "{}\n```json\n{{\"permissions\": {{}}}}\n```\n",
-            include_str!("rules.md")
+            "{}{}\n```json\n{{\"permissions\": {{}}}}\n```\n",
+            include_str!("rules.md"),
+            ClaudeCode::LIST
         );
         assert_eq!(launch.folder, Path::new("/worktrees/big-task"));
         assert_eq!(

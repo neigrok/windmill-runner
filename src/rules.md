@@ -10,6 +10,7 @@ is one node of it. The first message gives you the node and the guides above it.
 - Run one command at a time. A line that joins several is refused whole when a single one of them is not on your list,
   so a refusal does not mean that every command in it is forbidden. Write files with your file tools, not the shell.
 - What is not on your list stays refused. Do the work another way within the list, or ask the owner.
+- If you are to go on with work you do not remember, first read your node, the nodes in front of it and your branch.
 - Never write a token, a key or an email address in a node, a commit or a pull request.
 
 # When you need the owner
@@ -41,8 +42,3 @@ Never complete, reword or rekind a node of the owner's, and never cut its link t
 
 End your turn only when your node is complete, handed over, or locked behind a question or its parts. If it is still
 available, your session counts as failed.
-
-# What you may do
-
-This is your list. You may also read files in your folder, and run the common commands that only read, such as `ls`,
-`cat`, `grep`, `git status`, `git log` and `git diff`. Everything else is refused without asking anyone.

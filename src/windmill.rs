@@ -15,6 +15,10 @@ impl AgentKey {
     pub fn new(key: &str) -> AgentKey {
         AgentKey(key.to_owned())
     }
+
+    pub fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        request.bearer_auth(&self.0)
+    }
 }
 
 #[derive(Deserialize)]
@@ -145,20 +149,17 @@ impl Windmill {
         };
         let unreadable = |reason: String| RoadmapsError::Unreadable { tool, reason };
 
-        let response = self
+        let request = self
             .http
             .post(&self.endpoint)
-            .bearer_auth(&self.key.0)
             .header("Accept", "application/json, text/event-stream")
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
                 "params": {"name": tool, "arguments": arguments},
-            }))
-            .send()
-            .await
-            .map_err(unanswered)?;
+            }));
+        let response = self.key.authorize(request).send().await.map_err(unanswered)?;
 
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {

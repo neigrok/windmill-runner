@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::domain::roadmap::NodeId;
 
-// A Claude Code conversation, by the id the runner gave it.
+// A coding agent's conversation, by the id the runner gave it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SessionId(Uuid);
 

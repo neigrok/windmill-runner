@@ -25,10 +25,18 @@ struct ConfigFile {
     kind: String,
     repository: PathBuf,
     workspace: PathBuf,
+    coding_agent: CodingAgentName,
     settings: PathBuf,
     model: String,
-    claude: Option<PathBuf>,
+    program: Option<PathBuf>,
     herdr: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CodingAgentName {
+    Claude,
+    OpenCode,
 }
 
 // One agent: the roadmap and the kind it serves, where it works and what its sessions run with.
@@ -40,10 +48,11 @@ pub struct Config {
     pub kind: KindLabel,
     pub repository: PathBuf,
     pub workspace: PathBuf,
+    pub coding_agent: CodingAgentName,
     pub settings: PathBuf,
     pub permissions: String,
     pub model: String,
-    pub claude: PathBuf,
+    pub program: PathBuf,
     pub herdr: PathBuf,
 }
 
@@ -97,6 +106,11 @@ impl Config {
             });
         }
 
+        let usual_program = match file.coding_agent {
+            CodingAgentName::Claude => "claude",
+            CodingAgentName::OpenCode => "opencode",
+        };
+
         Ok(Config {
             endpoint: file.endpoint,
             key: AgentKey::new(&key),
@@ -105,10 +119,11 @@ impl Config {
             kind,
             repository: file.repository,
             workspace: file.workspace,
+            coding_agent: file.coding_agent,
             settings: file.settings,
             permissions,
             model: file.model,
-            claude: file.claude.unwrap_or_else(|| PathBuf::from("claude")),
+            program: file.program.unwrap_or_else(|| PathBuf::from(usual_program)),
             herdr: file.herdr.unwrap_or_else(|| PathBuf::from("herdr-core")),
         })
     }
@@ -133,8 +148,9 @@ mod tests {
             "kind": "Developer",
             "repository": folder.path(),
             "workspace": folder.path(),
+            "codingAgent": "opencode",
             "settings": list,
-            "model": "opus",
+            "model": "synthetic/model",
         });
         fs::write(&path, file.to_string()).unwrap();
 

@@ -1,0 +1,11 @@
+{
+  "endpoint": "https://windmill.works/mcp",
+  "keyCommand": "security find-generic-password -s windmill-agent-dev-1 -w",
+  "tree": "t_0123456789abcdef",
+  "kind": "Developer",
+  "repository": "/absolute/path/to/windmill",
+  "workspace": "/absolute/path/to/agents/windmill-dev-1",
+  "codingAgent": "claude",
+  "settings": "/absolute/path/to/windmill-runner/projects/windmill/claude-permissions.json",
+  "model": "opus"
+}
