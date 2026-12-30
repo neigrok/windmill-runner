@@ -155,15 +155,12 @@ impl<W: Write> Proxy<W> {
                     if Self::SUSPEND.contains(&pressed.as_slice()) {
                         wake_at = Some(Instant::now() + Self::SUSPENDED);
                     }
-                    if self.draft.note(&pressed) {
+                    if self.draft.note(&pressed, self.status.agent) {
                         self.agent.send_if_modified(|agent| {
                             agent.attend(time::Instant::now());
                             // The feeder sees it at its next look, and need not look for it.
                             false
                         });
-                    }
-                    if self.status.agent == AgentState::Working {
-                        self.draft.note_work();
                     }
                     to_agent.extend(pressed);
                 }

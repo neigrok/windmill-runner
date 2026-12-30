@@ -41,7 +41,8 @@ pub struct KeyReader {
     scanner: Scanner,
     // The first bytes of a character that has not come whole yet.
     partial: Vec<u8>,
-    is_pasting: bool,
+    // How many letters a paste has brought so far, while it comes.
+    pasted: Option<usize>,
     read_at: Option<Instant>,
 }
 
@@ -81,24 +82,31 @@ impl KeyReader {
                     self.partial.extend(text);
                     let bytes = mem::take(&mut self.partial);
                     for chunk in bytes.utf8_chunks() {
-                        // A line end inside a paste sends nothing.
-                        let read = |character: char| match self.is_pasting {
-                            true if character.is_control() => Key::Letter(' '),
-                            true => Key::Letter(character),
-                            false => Key::new(character),
-                        };
-                        keys.extend(chunk.valid().chars().map(read));
+                        for character in chunk.valid().chars() {
+                            // A line end inside a paste sends nothing.
+                            keys.push(match &mut self.pasted {
+                                Some(count) => {
+                                    *count += 1;
+                                    match character.is_control() {
+                                        true => Key::Letter(' '),
+                                        false => Key::Letter(character),
+                                    }
+                                }
+                                None => Key::new(character),
+                            });
+                        }
                         self.partial = chunk.invalid().to_vec();
                     }
                 }
-                Piece::Sequence(sequence) => {
-                    self.is_pasting = match sequence.as_slice() {
-                        Self::PASTE_STARTS => true,
-                        Self::PASTE_ENDS => false,
-                        _ => self.is_pasting,
-                    };
-                    keys.extend(Self::read_sequence(&sequence));
-                }
+                Piece::Sequence(sequence) => match sequence.as_slice() {
+                    Self::PASTE_STARTS => self.pasted = Some(0),
+                    // One without letters can be a picture, which the agent fetches itself.
+                    Self::PASTE_ENDS => {
+                        let is_unknown = self.pasted.take() == Some(0);
+                        keys.extend(is_unknown.then_some(Key::Other));
+                    }
+                    _ => keys.extend(Self::read_sequence(&sequence)),
+                },
             }
         }
 
@@ -116,6 +124,8 @@ impl KeyReader {
                 ..,
                 b'I' | b'O' | b'M' | b'R' | b'c' | b'n' | b't' | b'y',
             ] => None,
+            // A key that is let go, from terminals that tell this too.
+            [Scanner::ESCAPE, b'[', .., b':', b'3', _] => None,
 
             [Scanner::ESCAPE] => Some(Key::Escape),
             [Scanner::ESCAPE, b'[' | b'O', .., b'A'] => Some(Key::Up),
@@ -127,11 +137,17 @@ impl KeyReader {
             // Some terminals send a key as `CSI code u`, and one pressed with others as `CSI code;modifiers u`.
             [Scanner::ESCAPE, b'[', code @ .., b'u'] => {
                 let code = str::from_utf8(code).unwrap_or_default();
-                let (code, modifiers) = code.split_once(';').unwrap_or((code, "1"));
-                let code: u32 = code.parse().unwrap_or_default();
-                let modifiers: u32 = modifiers.parse().unwrap_or_default();
+                // What follows a colon tells more of the same key.
+                let mut fields = code.split(';').filter_map(|field| field.split(':').next());
+                let code: u32 = fields.next().unwrap_or_default().parse().unwrap_or_default();
+                let modifiers = match fields.next() {
+                    None | Some("") => 0,
+                    Some(modifiers) => {
+                        modifiers.parse::<u32>().map_or(u32::MAX, |sum| sum.saturating_sub(1))
+                    }
+                };
 
-                let character = match modifiers.saturating_sub(1) & !Self::LOCKS {
+                let character = match modifiers & !Self::LOCKS {
                     0 => char::from_u32(code),
                     Self::CTRL => char::from_u32(code & 0x1f),
                     _ => None,
@@ -184,7 +200,11 @@ mod tests {
             [Key::Other; 8]
         );
         assert_eq!(read("\x1b[5~\x1b[6;2~\x1b[H\x1bOF"), [Key::Scroll; 4]);
-        assert_eq!(read("\x1b[99;69u\x1b[99;133u"), [Key::Interrupt; 2]);
+        assert_eq!(
+            read("\x1b[99;69u\x1b[99;133u\x1b[99;5:1u"),
+            [Key::Interrupt; 3]
+        );
+        assert_eq!(read("\x1b[97;1:3u\x1b[1;1:3A\x1b[97;3u"), [Key::Other]);
 
         let mouse_and_focus = "\x1b[<35;10;5M\x1b[<0;10;5m\x1b[I\x1b[O";
         let answers = "\x1b[?62;22c\x1b[12;40R\x1b[?1u\x1b]11;rgb:0/0/0\x1b\\\x1b[6;20;10t";

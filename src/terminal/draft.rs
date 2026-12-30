@@ -1,3 +1,4 @@
+use crate::domain::agent::AgentState;
 use crate::terminal::keys::{Key, KeyReader};
 
 // How much a person has typed and not sent, so that the runner never types into the middle of it.
@@ -33,7 +34,7 @@ impl Draft {
         self.uncounted = Uncounted::Nothing;
     }
 
-    // The agent works, so a return before it did send the text and not only choose from a list.
+    // The agent starts to work, so a return before it did send the text and not only choose from a list.
     pub fn note_work(&mut self) {
         self.uncounted = match self.uncounted {
             Uncounted::Possible => Uncounted::Possible,
@@ -42,7 +43,7 @@ impl Draft {
     }
 
     // Answers whether a person pressed it, and not the terminal spoke of itself.
-    pub fn note(&mut self, pressed: &[u8]) -> bool {
+    pub fn note(&mut self, pressed: &[u8], agent: AgentState) -> bool {
         let keys = self.keys.read(pressed);
         let is_pressed = !keys.is_empty() || self.keys.holds_key();
 
@@ -52,7 +53,12 @@ impl Draft {
                 Key::Erase => self.letters = self.letters.saturating_sub(1),
                 Key::Enter => {
                     self.letters = 0;
-                    self.uncounted = Uncounted::Returned;
+                    // Typed text waits for an agent that works already, and no new work shows that it was sent.
+                    let is_queued =
+                        agent == AgentState::Working && self.uncounted == Uncounted::Nothing;
+                    if !is_queued {
+                        self.uncounted = Uncounted::Returned;
+                    }
                 }
                 Key::Interrupt | Key::EraseLine => {
                     self.letters = 0;
@@ -76,7 +82,7 @@ mod tests {
     fn typed_text_is_a_draft_until_it_is_sent_or_erased() {
         let is_empty_after = |keys: &[u8]| {
             let mut draft = Draft::default();
-            draft.note(keys);
+            draft.note(keys, AgentState::Ready);
             draft.is_empty()
         };
 
@@ -92,23 +98,20 @@ mod tests {
     }
 
     #[test]
-    fn only_a_return_that_the_agent_works_after_shows_that_no_text_is_left() {
+    fn only_a_return_that_work_starts_after_shows_that_no_text_is_left() {
         let may_hold_text_after = |keys: &[u8]| {
             let mut draft = Draft::default();
-            draft.note(keys);
+            draft.note(keys, AgentState::Ready);
             let before_work = draft.may_hold_text();
             draft.note_work();
             (before_work, draft.may_hold_text())
         };
 
-        // An arrow, Ctrl-R, Esc twice, a line end in a paste, and a return that chose an old text from a list.
+        // An arrow, Ctrl-R, Esc twice, a picture, and a return that may have chosen an old text from a list.
         assert_eq!(may_hold_text_after(b"\x1b[A"), (true, true));
         assert_eq!(may_hold_text_after(b"\x12"), (true, true));
         assert_eq!(may_hold_text_after(b"\x1b\x1b"), (true, true));
-        assert_eq!(
-            may_hold_text_after(b"\x1b[200~pasted\r\x1b[201~"),
-            (true, true)
-        );
+        assert_eq!(may_hold_text_after(b"\x1b[200~\x1b[201~"), (true, true));
         assert_eq!(may_hold_text_after(b"\x1b[27u\x1b[27u\r"), (true, false));
 
         assert_eq!(may_hold_text_after(b"fix it\r"), (true, false));
@@ -116,14 +119,30 @@ mod tests {
     }
 
     #[test]
+    fn a_return_while_the_agent_works_sends_what_was_typed_but_shows_nothing_of_an_old_text() {
+        let may_hold_text_after = |keys: &[u8]| {
+            let mut draft = Draft::default();
+            draft.note(keys, AgentState::Working);
+            draft.may_hold_text()
+        };
+
+        assert!(!may_hold_text_after(b"fix it\r"));
+        assert!(!may_hold_text_after(b"\x1b[200~pasted\r\x1b[201~\r"));
+        assert!(may_hold_text_after(b"\x12fix\r"));
+    }
+
+    #[test]
     fn what_the_terminal_itself_sends_is_neither_a_draft_nor_a_person() {
         let mut draft = Draft::default();
 
-        assert!(!draft.note(b"\x1b[<35;10;5M\x1b[I\x1b]7501;?:states=idle\x1b\\\x1b[?62;22c"));
+        assert!(!draft.note(
+            b"\x1b[<35;10;5M\x1b[I\x1b]7501;?:states=idle\x1b\\\x1b[?62;22c",
+            AgentState::Ready
+        ));
         assert!(draft.is_empty());
 
         // Arrows are what a terminal makes of the mouse's wheel.
-        assert!(draft.note(b"\x1b[A\x1bOA"));
+        assert!(draft.note(b"\x1b[A\x1bOA", AgentState::Ready));
         assert!(draft.is_empty());
     }
 }
