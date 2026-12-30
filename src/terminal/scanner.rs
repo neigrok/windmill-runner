@@ -49,15 +49,16 @@ impl Scanner {
         }
     }
 
-    // Alt with a letter that also starts a string, such as `ESC P`. A string would have more behind it.
-    pub fn drop_string_start(&mut self) -> bool {
-        let is_start = self.place == Place::String && self.held.len() == 2;
-        if is_start {
+    // Alt with a letter, such as `ESC P`, or the start of a string that is still on its way.
+    pub fn holds_string_start(&self) -> bool {
+        self.place == Place::String && self.held.len() == 2
+    }
+
+    pub fn drop_string_start(&mut self) {
+        if self.holds_string_start() {
             self.held.clear();
             self.place = Place::Text;
         }
-
-        is_start
     }
 
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<Piece> {

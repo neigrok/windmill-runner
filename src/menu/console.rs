@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::io::{self, Write};
 use std::pin::pin;
-use std::time::Duration;
 
 use tokio::time::{Instant, sleep_until};
 
@@ -30,9 +29,6 @@ pub struct Console<W: Write> {
 }
 
 impl<W: Write> Console<W> {
-    // The rest of a cut sequence comes much sooner than a person's next key.
-    const ESCAPE_ALONE: Duration = Duration::from_millis(50);
-
     pub fn new(out: W, input: Input) -> Console<W> {
         Console {
             out,
@@ -137,7 +133,7 @@ impl<W: Write> Console<W> {
                 pressed = self.input.keys.recv() => match pressed {
                     Some(pressed) => {
                         self.pressed.extend(self.reader.read(&pressed));
-                        self.escape_due = Instant::now() + Self::ESCAPE_ALONE;
+                        self.escape_due = Instant::now() + KeyReader::ALONE;
                     }
                     None => return Ok(None),
                 },
@@ -160,6 +156,8 @@ impl<W: Write> Drop for Console<W> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
     use tokio::sync::watch;
     use tokio::time::sleep;

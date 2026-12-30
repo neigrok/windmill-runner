@@ -27,7 +27,7 @@ impl Draft {
     // Answers whether a person pressed it, and not the terminal spoke of itself.
     pub fn note(&mut self, pressed: &[u8]) -> bool {
         let keys = self.keys.read(pressed);
-        let is_pressed = !keys.is_empty() || self.keys.holds_escape();
+        let is_pressed = !keys.is_empty() || self.keys.may_hold_key();
 
         for key in keys {
             match key {

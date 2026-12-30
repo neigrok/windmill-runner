@@ -1,4 +1,5 @@
 use std::mem;
+use std::time::{Duration, Instant};
 
 use crate::terminal::scanner::{Piece, Scanner};
 
@@ -41,9 +42,12 @@ pub struct KeyReader {
     // The first bytes of a character that has not come whole yet.
     partial: Vec<u8>,
     is_pasting: bool,
+    read_at: Option<Instant>,
 }
 
 impl KeyReader {
+    // The rest of a cut sequence comes much sooner than a person's next key.
+    pub const ALONE: Duration = Duration::from_millis(50);
     const PASTE_STARTS: &'static [u8] = b"\x1b[200~";
     const PASTE_ENDS: &'static [u8] = b"\x1b[201~";
 
@@ -52,12 +56,28 @@ impl KeyReader {
         self.scanner.holds_escape()
     }
 
+    pub fn may_hold_key(&self) -> bool {
+        self.scanner.holds_escape() || self.scanner.holds_string_start()
+    }
+
     pub fn drop_escape(&mut self) {
         self.scanner.drop_escape();
     }
 
     pub fn read(&mut self, pressed: &[u8]) -> Vec<Key> {
         let mut keys = Vec::new();
+        let read_before = self.read_at.replace(Instant::now());
+        if read_before.is_some_and(|at| at.elapsed() >= Self::ALONE) {
+            if self.scanner.holds_escape() {
+                keys.push(Key::Escape);
+            }
+            if self.scanner.holds_string_start() {
+                keys.push(Key::Other);
+            }
+            self.scanner.drop_escape();
+            self.scanner.drop_string_start();
+        }
+
         for piece in self.scanner.scan(pressed) {
             match piece {
                 Piece::Text(text) => {
@@ -83,9 +103,6 @@ impl KeyReader {
                     keys.extend(Self::read_sequence(&sequence));
                 }
             }
-        }
-        if self.scanner.drop_string_start() {
-            keys.push(Key::Other);
         }
 
         keys
@@ -125,6 +142,8 @@ impl KeyReader {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use super::*;
 
     #[test]
@@ -166,14 +185,18 @@ mod tests {
     }
 
     #[test]
-    fn alt_with_a_letter_does_not_swallow_the_keys_after_it() {
+    fn a_later_key_is_no_part_of_the_one_before_it_and_the_rest_of_an_answer_is() {
         let mut reader = KeyReader::default();
 
-        assert_eq!(reader.read(b"\x1bP"), [Key::Other]);
-        assert_eq!(reader.read(b"a"), [Key::Letter('a')]);
+        assert_eq!(reader.read(b"\x1b]"), []);
+        assert_eq!(reader.read(b"11;rgb:0/0/0\x1b\\"), []);
 
-        assert_eq!(reader.read(b"\x1b]11;rgb:0"), []);
-        assert_eq!(reader.read(b"/0/0\x1b\\"), []);
+        // Alt with P, a letter, Esc, and a letter.
+        assert_eq!(reader.read(b"\x1bP"), []);
+        thread::sleep(KeyReader::ALONE);
+        assert_eq!(reader.read(b"a\x1b"), [Key::Other, Key::Letter('a')]);
+        thread::sleep(KeyReader::ALONE);
+        assert_eq!(reader.read(b"b"), [Key::Escape, Key::Letter('b')]);
     }
 
     #[test]
