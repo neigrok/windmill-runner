@@ -162,6 +162,9 @@ impl<W: Write> Proxy<W> {
                             false
                         });
                     }
+                    if self.status.agent == AgentState::Working {
+                        self.draft.note_work();
+                    }
                     to_agent.extend(pressed);
                 }
                 Ok(()) = person.size.changed() => {
@@ -216,10 +219,11 @@ impl<W: Write> Proxy<W> {
         self.status.agent = report.state;
         self.stirred_at = Instant::now();
 
-        if report.state == AgentState::Working
-            && let Some(message) = self.message.take_if(|message| message.typed_at.is_some())
-        {
-            self.agent.send_modify(|agent| agent.start(message.node));
+        if report.state == AgentState::Working {
+            self.draft.note_work();
+            if let Some(message) = self.message.take_if(|message| message.typed_at.is_some()) {
+                self.agent.send_modify(|agent| agent.start(message.node));
+            }
         }
     }
 

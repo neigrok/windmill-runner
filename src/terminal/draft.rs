@@ -5,8 +5,16 @@ use crate::terminal::keys::{Key, KeyReader};
 pub struct Draft {
     keys: KeyReader,
     letters: usize,
-    // A key was pressed that brings back an old text or completes one. Only the agent knows whether it did.
-    may_be_recalled: bool,
+    uncounted: Uncounted,
+}
+
+// What may stand there beside the letters: only the agent knows what a key has brought back, and what a return did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Uncounted {
+    #[default]
+    Nothing,
+    Possible,
+    Returned,
 }
 
 impl Draft {
@@ -15,28 +23,45 @@ impl Draft {
     }
 
     pub fn may_hold_text(&self) -> bool {
-        self.letters > 0 || self.may_be_recalled
+        !self.is_empty() || self.uncounted != Uncounted::Nothing || self.keys.holds_key()
     }
 
-    // What stood there was sent, or thrown away.
+    // The runner pressed return itself, which sent whatever stood there.
     pub fn clear(&mut self) {
+        self.keys.take_late_key();
         self.letters = 0;
-        self.may_be_recalled = false;
+        self.uncounted = Uncounted::Nothing;
+    }
+
+    // The agent works, so a return before it did send the text and not only choose from a list.
+    pub fn note_work(&mut self) {
+        self.uncounted = match self.uncounted {
+            Uncounted::Possible => Uncounted::Possible,
+            Uncounted::Nothing | Uncounted::Returned => Uncounted::Nothing,
+        };
     }
 
     // Answers whether a person pressed it, and not the terminal spoke of itself.
     pub fn note(&mut self, pressed: &[u8]) -> bool {
         let keys = self.keys.read(pressed);
-        let is_pressed = !keys.is_empty() || self.keys.may_hold_key();
+        let is_pressed = !keys.is_empty() || self.keys.holds_key();
 
         for key in keys {
             match key {
-                // Return sends it; Ctrl-C and Ctrl-U throw it away.
-                Key::Enter | Key::Interrupt | Key::EraseLine => self.clear(),
-                Key::Erase => self.letters = self.letters.saturating_sub(1),
                 Key::Letter(_) => self.letters += 1,
-                Key::Up | Key::Down | Key::Control => self.may_be_recalled = true,
-                Key::Left | Key::Right | Key::Escape | Key::Other => {}
+                Key::Erase => self.letters = self.letters.saturating_sub(1),
+                Key::Enter => {
+                    self.letters = 0;
+                    self.uncounted = Uncounted::Returned;
+                }
+                Key::Interrupt | Key::EraseLine => {
+                    self.letters = 0;
+                    self.uncounted = Uncounted::Possible;
+                }
+                Key::Up | Key::Down | Key::Left | Key::Right | Key::Escape | Key::Other => {
+                    self.uncounted = Uncounted::Possible;
+                }
+                Key::Scroll => {}
             }
         }
         is_pressed
@@ -67,19 +92,27 @@ mod tests {
     }
 
     #[test]
-    fn a_key_that_can_bring_back_an_old_text_may_leave_one_until_it_is_sent() {
+    fn only_a_return_that_the_agent_works_after_shows_that_no_text_is_left() {
         let may_hold_text_after = |keys: &[u8]| {
             let mut draft = Draft::default();
             draft.note(keys);
-            draft.may_hold_text()
+            let before_work = draft.may_hold_text();
+            draft.note_work();
+            (before_work, draft.may_hold_text())
         };
 
-        assert!(may_hold_text_after(b"fix it"));
-        assert!(may_hold_text_after(b"\x1b[A"));
-        assert!(may_hold_text_after(b"\x12"));
-        assert!(!may_hold_text_after(b"\x1b[A\r"));
-        assert!(!may_hold_text_after(b"\t\x03"));
-        assert!(!may_hold_text_after(b"\x1b[5~\x1b[C"));
+        // An arrow, Ctrl-R, Esc twice, a line end in a paste, and a return that chose an old text from a list.
+        assert_eq!(may_hold_text_after(b"\x1b[A"), (true, true));
+        assert_eq!(may_hold_text_after(b"\x12"), (true, true));
+        assert_eq!(may_hold_text_after(b"\x1b\x1b"), (true, true));
+        assert_eq!(
+            may_hold_text_after(b"\x1b[200~pasted\r\x1b[201~"),
+            (true, true)
+        );
+        assert_eq!(may_hold_text_after(b"\x1b[27u\x1b[27u\r"), (true, false));
+
+        assert_eq!(may_hold_text_after(b"fix it\r"), (true, false));
+        assert_eq!(may_hold_text_after(b"\x1b[5~a\x7f"), (false, false));
     }
 
     #[test]

@@ -103,7 +103,7 @@ impl<T: Clone + PartialEq> Question for List<T> {
             | Key::Erase
             | Key::EraseLine
             | Key::Letter(_)
-            | Key::Control
+            | Key::Scroll
             | Key::Other => {}
         }
 

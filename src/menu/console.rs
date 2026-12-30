@@ -22,8 +22,8 @@ pub struct Console<W: Write> {
     out: W,
     input: Input,
     reader: KeyReader,
-    // When an escape that nothing followed is known to be the key.
-    escape_due: Instant,
+    // When a key that was held, such as Esc, is known to be one.
+    key_due: Instant,
     pressed: VecDeque<Key>,
     has_page: bool,
 }
@@ -34,7 +34,7 @@ impl<W: Write> Console<W> {
             out,
             input,
             reader: KeyReader::default(),
-            escape_due: Instant::now(),
+            key_due: Instant::now(),
             pressed: VecDeque::new(),
             has_page: false,
         }
@@ -133,14 +133,13 @@ impl<W: Write> Console<W> {
                 pressed = self.input.keys.recv() => match pressed {
                     Some(pressed) => {
                         self.pressed.extend(self.reader.read(&pressed));
-                        self.escape_due = Instant::now() + KeyReader::ALONE;
+                        self.key_due = Instant::now() + KeyReader::ALONE;
                     }
                     None => return Ok(None),
                 },
                 Ok(()) = self.input.size.changed() => {}
-                () = sleep_until(self.escape_due), if self.reader.holds_escape() => {
-                    self.reader.drop_escape();
-                    self.pressed.push_back(Key::Escape);
+                () = sleep_until(self.key_due), if self.reader.holds_key() => {
+                    self.pressed.extend(self.reader.take_late_key());
                 }
             }
         }

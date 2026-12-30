@@ -38,7 +38,7 @@ impl Question for Line {
                 self.text.pop();
             }
             Key::EraseLine => self.text.clear(),
-            Key::Up | Key::Down | Key::Left | Key::Right | Key::Control | Key::Other => {}
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Scroll | Key::Other => {}
         }
 
         None

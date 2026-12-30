@@ -16,9 +16,9 @@ pub enum Key {
     Erase,
     EraseLine,
     Letter(char),
-    // Tab, or a letter with Ctrl. An agent can complete a text with it, or bring back an old one.
-    Control,
-    // Page Up and the like. It only shows that a person is there.
+    // Page Up and the like. It leaves the text as it is.
+    Scroll,
+    // One that the runner does not know. It may bring back an old text or complete one.
     Other,
 }
 
@@ -30,7 +30,7 @@ impl Key {
             '\x03' => Key::Interrupt,
             '\x15' => Key::EraseLine,
             '\x08' | '\x7f' => Key::Erase,
-            control if control.is_control() => Key::Control,
+            control if control.is_control() => Key::Other,
             letter => Key::Letter(letter),
         }
     }
@@ -50,33 +50,30 @@ impl KeyReader {
     pub const ALONE: Duration = Duration::from_millis(50);
     const PASTE_STARTS: &'static [u8] = b"\x1b[200~";
     const PASTE_ENDS: &'static [u8] = b"\x1b[201~";
+    const CTRL: u32 = 4;
+    // Caps Lock and Num Lock.
+    const LOCKS: u32 = 64 | 128;
 
-    // An escape alone may be the key, or a sequence that was cut. Only time tells them apart.
-    pub fn holds_escape(&self) -> bool {
-        self.scanner.holds_escape()
+    // Whether it may be a key, or a sequence that was cut. Only time tells them apart.
+    pub fn holds_key(&self) -> bool {
+        self.scanner.holds_key()
     }
 
-    pub fn may_hold_key(&self) -> bool {
-        self.scanner.holds_escape() || self.scanner.holds_string_start()
-    }
+    pub fn take_late_key(&mut self) -> Option<Key> {
+        if self.read_at.is_none_or(|at| at.elapsed() < Self::ALONE) {
+            return None;
+        }
 
-    pub fn drop_escape(&mut self) {
-        self.scanner.drop_escape();
+        match self.scanner.take_key().as_slice() {
+            [] => None,
+            [Scanner::ESCAPE] => Some(Key::Escape),
+            _ => Some(Key::Other),
+        }
     }
 
     pub fn read(&mut self, pressed: &[u8]) -> Vec<Key> {
-        let mut keys = Vec::new();
-        let read_before = self.read_at.replace(Instant::now());
-        if read_before.is_some_and(|at| at.elapsed() >= Self::ALONE) {
-            if self.scanner.holds_escape() {
-                keys.push(Key::Escape);
-            }
-            if self.scanner.holds_string_start() {
-                keys.push(Key::Other);
-            }
-            self.scanner.drop_escape();
-            self.scanner.drop_string_start();
-        }
+        let mut keys = Vec::from_iter(self.take_late_key());
+        self.read_at = Some(Instant::now());
 
         for piece in self.scanner.scan(pressed) {
             match piece {
@@ -125,14 +122,20 @@ impl KeyReader {
             [Scanner::ESCAPE, b'[' | b'O', .., b'B'] => Some(Key::Down),
             [Scanner::ESCAPE, b'[' | b'O', .., b'C'] => Some(Key::Right),
             [Scanner::ESCAPE, b'[' | b'O', .., b'D'] => Some(Key::Left),
-            // Some terminals send a key as `CSI code u`, and one pressed with Ctrl as `CSI code;5 u`.
+            [Scanner::ESCAPE, b'[' | b'O', .., b'H' | b'F']
+            | [Scanner::ESCAPE, b'[', b'5' | b'6', .., b'~'] => Some(Key::Scroll),
+            // Some terminals send a key as `CSI code u`, and one pressed with others as `CSI code;modifiers u`.
             [Scanner::ESCAPE, b'[', code @ .., b'u'] => {
                 let code = str::from_utf8(code).unwrap_or_default();
-                let number = match code.strip_suffix(";5") {
-                    Some(letter) => letter.parse::<u32>().map(|letter| letter & 0x1f),
-                    None => code.parse(),
+                let (code, modifiers) = code.split_once(';').unwrap_or((code, "1"));
+                let code: u32 = code.parse().unwrap_or_default();
+                let modifiers: u32 = modifiers.parse().unwrap_or_default();
+
+                let character = match modifiers.saturating_sub(1) & !Self::LOCKS {
+                    0 => char::from_u32(code),
+                    Self::CTRL => char::from_u32(code & 0x1f),
+                    _ => None,
                 };
-                let character = number.ok().and_then(char::from_u32);
                 Some(character.map_or(Key::Other, Key::new))
             }
             _ => Some(Key::Other),
@@ -176,8 +179,12 @@ mod tests {
     fn every_key_shows_a_person_and_what_the_terminal_says_of_itself_does_not() {
         let read = |pressed: &str| KeyReader::default().read(pressed.as_bytes());
 
-        assert_eq!(read("\t\x12\x1b[9u\x1b[114;5u"), [Key::Control; 4]);
-        assert_eq!(read("\x1b[5~\x1bOP\x1b[Z\x1bb\x1b[13;2u"), [Key::Other; 5]);
+        assert_eq!(
+            read("\t\x12\x1b[9u\x1b[114;5u\x1bOP\x1b[Z\x1bb\x1b[13;2u"),
+            [Key::Other; 8]
+        );
+        assert_eq!(read("\x1b[5~\x1b[6;2~\x1b[H\x1bOF"), [Key::Scroll; 4]);
+        assert_eq!(read("\x1b[99;69u\x1b[99;133u"), [Key::Interrupt; 2]);
 
         let mouse_and_focus = "\x1b[<35;10;5M\x1b[<0;10;5m\x1b[I\x1b[O";
         let answers = "\x1b[?62;22c\x1b[12;40R\x1b[?1u\x1b]11;rgb:0/0/0\x1b\\\x1b[6;20;10t";
@@ -204,8 +211,10 @@ mod tests {
         let mut reader = KeyReader::default();
 
         assert_eq!(reader.read(b"\x1b"), []);
-        assert!(reader.holds_escape());
-        reader.drop_escape();
+        assert!(reader.holds_key());
+        assert_eq!(reader.take_late_key(), None);
+        thread::sleep(KeyReader::ALONE);
+        assert_eq!(reader.take_late_key(), Some(Key::Escape));
         assert_eq!(reader.read(b"[A"), [Key::Letter('['), Key::Letter('A')]);
 
         assert_eq!(reader.read(b"\x1b\x1b[A"), [Key::Escape, Key::Up]);
