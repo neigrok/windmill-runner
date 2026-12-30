@@ -82,6 +82,11 @@ impl Screen {
         }
     }
 
+    // A letter in the last column would leave the cursor hanging over the edge.
+    pub fn line_columns(&self) -> usize {
+        usize::from(self.size.columns).saturating_sub(1)
+    }
+
     pub fn is_due(&self) -> bool {
         self.is_due && self.has_line()
     }
@@ -153,7 +158,7 @@ impl Screen {
         }
         self.is_due = false;
 
-        let fitting = cut(&self.line, usize::from(self.size.columns).saturating_sub(1));
+        let fitting = cut(&self.line, self.line_columns());
         format!(
             "\x1b7\x1b[?6l\x1b[{};1H\x1b(B\x1b[0;38;5;252;48;5;236m{fitting}\x1b[K\x1b[0m\x1b8",
             self.size.rows

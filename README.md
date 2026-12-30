@@ -117,6 +117,8 @@ is, and gets every node in one conversation.
 | `waits for you` | the agent asks you something, such as a permission |
 | `stopped, its node is still open` | the agent ended its turn without completing the node. Tell it how to go on |
 
+In a narrow window the titles are shortened, the roadmap's first. What the agent does stays.
+
 ## What it keeps
 
 Two files in `~/.local/share/windmill-runner` (or in `$XDG_DATA_HOME/windmill-runner`):

@@ -12,10 +12,10 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::domain::agent::{Agent, AgentState, Report};
 use crate::domain::roadmap::NodeId;
-use crate::domain::status::{Handover, Link, Status};
 use crate::feeder::News;
 use crate::terminal::draft::Draft;
 use crate::terminal::screen::{Screen, Size};
+use crate::terminal::status::{Handover, Link, Status};
 use crate::terminal::tty::Input;
 
 // A node on its way to the agent. It has arrived once the agent starts to work after it was typed.
@@ -278,7 +278,7 @@ impl<W: Write> Proxy<W> {
     }
 
     fn draw(&mut self) -> io::Result<()> {
-        self.screen.set_line(self.status.to_string());
+        self.screen.set_line(self.status.line(self.screen.line_columns()));
         let drawn = self.screen.draw(std::time::Instant::now());
 
         self.show(&drawn)
