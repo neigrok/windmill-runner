@@ -11,6 +11,22 @@ pub struct Size {
     pub columns: u16,
 }
 
+// The part of a line that fits, ending in `…` where something is missing.
+pub fn cut(line: &str, columns: usize) -> String {
+    let characters = || line.chars().filter(|character| !character.is_control());
+    let width: usize = characters().filter_map(UnicodeWidthChar::width).sum();
+    if width <= columns {
+        return characters().collect();
+    }
+
+    let mut width = 0;
+    let fitting = characters().take_while(|character| {
+        width += character.width().unwrap_or(0);
+        width < columns
+    });
+    fitting.chain((columns > 0).then_some('…')).collect()
+}
+
 // What became of one read of the agent's output.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Passed {
@@ -124,17 +140,7 @@ impl Screen {
         }
         self.is_due = false;
 
-        let mut width = 0;
-        let columns = usize::from(self.size.columns);
-        let fitting: String = self
-            .line
-            .chars()
-            .filter(|character| !character.is_control())
-            .take_while(|character| {
-                width += character.width().unwrap_or(0);
-                width < columns
-            })
-            .collect();
+        let fitting = cut(&self.line, usize::from(self.size.columns).saturating_sub(1));
         format!(
             "\x1b7\x1b[?6l\x1b[{};1H\x1b(B\x1b[0;38;5;252;48;5;236m{fitting}\x1b[K\x1b[0m\x1b8",
             self.size.rows
@@ -300,6 +306,14 @@ mod tests {
 
         let rows = terminal.screen().rows(0, SIZE.columns).collect();
         (rows, terminal.screen().cursor_position())
+    }
+
+    #[test]
+    fn a_line_is_cut_by_the_room_its_letters_take() {
+        assert_eq!(cut("Большая задача", 14), "Большая задача");
+        assert_eq!(cut("Большая задача", 9), "Большая …");
+        assert_eq!(cut("計画計画", 6), "計画…");
+        assert_eq!(cut("red \x1b[31mtask", 20), "red [31mtask");
     }
 
     #[test]

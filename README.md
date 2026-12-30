@@ -35,36 +35,38 @@ opencode mcp add --global windmill --url https://windmill.works/mcp             
 
 ## Use
 
-Go to your project's folder, in a plain terminal or in one of [herdr](https://herdr.dev/download/)'s, and start it:
+Go to your project's folder, in a plain terminal or in one of [herdr](https://herdr.dev/download/)'s, and start
+`windmill-runner`. It opens a menu at the step that is next:
+
+1. **Sign in** to Windmill, in the browser.
+2. **Choose a roadmap.** The list shows how many nodes of each are done. One that it leaves out, such as a roadmap inside
+   a node, can be named by its id.
+3. **Choose the kind of node** for your agent. The list shows how many of each are ready.
+4. **Start the agent**: `claude` or `opencode`, whichever is installed, or another command with its arguments, such as
+   `claude --model opus`.
 
 ```
-$ windmill-runner
-Sign in first: `login`
-windmill> login
-Signed in.
-Choose a roadmap: `roadmap`
-windmill> roadmap
-   1  My roadmap (4 of 12 done)
-Which one, by number or id? 1
-My roadmap
-   1  owner (2 ready)
-   2  developer (3 ready)
-Which kind of node is for your agent? 2
-My roadmap · developer nodes. Start your agent, such as `claude` or `opencode`
-windmill> claude
+Start your agent on developer nodes of My roadmap
+❯ claude
+  opencode
+  Another command
+  Another roadmap
+  Sign in again
+  Leave
+↑↓ move · Enter choose · Esc back · Ctrl-C leave
 ```
 
-The sign-in and each folder's roadmap are remembered: the next time, only the last line is left.
+The sign-in is remembered, and so are the roadmap, the kind and the agent for each folder. The next time the menu opens
+at the last step with the agent used last marked, so Enter starts it.
 
-| Command | |
+| Key | |
 |---|---|
-| `login` | sign in to Windmill in the browser |
-| `roadmap` | choose the roadmap and the kind of node, for this folder |
-| `roadmap <id>` | the same, for a roadmap by its id, such as one inside a node |
-| `help`, `exit` | |
-| anything else | is started as your agent, with its arguments: `claude --model opus` |
+| `↑` `↓` | move. A list longer than the window scrolls |
+| Enter | choose |
+| Esc | one step back. From the sign-in, which is the first step, it leaves |
+| Ctrl-C | leave |
 
-When the agent ends you are back at `windmill>`.
+When the agent ends you are back in the menu.
 
 ## What happens then
 
@@ -89,7 +91,7 @@ Inside herdr those reports go on to herdr, so it shows the agent's state as if t
 | | |
 |---|---|
 | `● … polling, 3 ready` | connected; so many nodes of your kind are available |
-| `✗ … not signed in` | the sign-in ended. Leave the agent and type `login` |
+| `✗ … not signed in` | the sign-in ended. Leave the agent and choose `Sign in again` |
 | `✗ …` with another reason | Windmill could not be read. It tries again by itself |
 | `handing it over` | the node is being typed in |
 | `did not start on it` | the node was typed in three times and the agent did not begin. It may be signed out, or its provider refused it |
@@ -103,7 +105,7 @@ Two files in `~/.local/share/windmill-runner` (or in `$XDG_DATA_HOME/windmill-ru
 
 - `credentials.json`: the sign-in, which only you can read. The runner may read your roadmaps and change nothing. Delete
   the file to sign out.
-- `places.json`: the roadmap and the kind chosen in each folder.
+- `places.json`: the roadmap, the kind and the agent chosen last in each folder.
 
 `WINDMILL_ENDPOINT` names another Windmill than `https://windmill.works/mcp`.
 

@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use url::Url;
 use uuid::Uuid;
 
-use crate::credentials::Credentials;
+use crate::credentials::{Credentials, CredentialsError};
 use crate::oauth::{OAuthError, OAuthServer};
 
 #[derive(Debug, Error)]
@@ -22,6 +22,8 @@ pub enum LoginError {
     Listening(#[from] io::Error),
     #[error("you were not signed in: {0}")]
     Declined(String),
+    #[error("the sign-in could not be kept: {0}")]
+    Unkept(#[from] CredentialsError),
 }
 
 // One sign-in: a person says yes in the browser, and the browser brings the answer back to this Mac.
