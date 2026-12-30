@@ -7,8 +7,11 @@ use tokio::process::Command;
 
 use crate::agents::Agents;
 use crate::domain::roadmap::TreeId;
-use crate::menu::console::{Answer, Console};
+use crate::menu::console::Console;
+use crate::menu::line::Line;
 use crate::menu::list::{Choice, List};
+use crate::menu::question::Answer;
+use crate::menu::roadmap_list::RoadmapList;
 use crate::places::{Place, Places};
 use crate::roadmaps::{Roadmaps, RoadmapsError};
 use crate::session::Session;
@@ -21,7 +24,6 @@ enum Step {
     SignIn,
     Browser,
     Roadmap,
-    RoadmapId,
     Kind(TreeId),
     Agent(Place),
     Command(Place),
@@ -76,7 +78,6 @@ impl Steps {
                 Step::SignIn => self.offer_sign_in().await?,
                 Step::Browser => self.sign_in().await?,
                 Step::Roadmap => self.choose_roadmap().await?,
-                Step::RoadmapId => self.type_roadmap_id().await?,
                 Step::Kind(tree) => self.choose_kind(tree).await?,
                 Step::Agent(place) => self.choose_agent(place).await?,
                 Step::Command(place) => self.type_command(place).await?,
@@ -123,7 +124,7 @@ impl Steps {
         };
 
         // Before the first step there is only the way out.
-        let answer = self.console.choose(list).await?;
+        let answer = self.console.ask(list).await?;
         Ok(answer.or_back_to(Step::Leave))
     }
 
@@ -179,37 +180,12 @@ impl Steps {
             Answer::Leave => return Ok(Step::Leave),
         };
 
-        let mut choices: Vec<Choice<Step>> = roadmaps
-            .into_iter()
-            .map(|roadmap| {
-                let detail = format!("{} of {} done", roadmap.done, roadmap.total);
-                Choice::new(&roadmap.title, Step::Kind(roadmap.id)).with_detail(&detail)
-            })
-            .collect();
-        choices.push(Choice::new("Another one, by its id", Step::RoadmapId));
-
-        let mut list = List::new("Choose a roadmap", choices);
-        if let Some(place) = self.places.find(&self.folder) {
-            list = list.marking(&Step::Kind(place.tree));
-        }
-        let answer = self.console.choose(list).await?;
-        Ok(answer.or_back_to(Step::SignIn))
-    }
-
-    // For a roadmap that the list leaves out, such as one inside a node.
-    async fn type_roadmap_id(&mut self) -> io::Result<Step> {
-        let id = match self.console.ask("Type the roadmap's id").await? {
-            Answer::Given(id) => id,
-            Answer::Back => return Ok(Step::Roadmap),
-            Answer::Leave => return Ok(Step::Leave),
-        };
-
-        match TreeId::new(&id) {
-            Ok(tree) => Ok(Step::Kind(tree)),
-            Err(error) => {
-                self.console.say(&format!("✗ {error}"))?;
-                Ok(Step::RoadmapId)
-            }
+        let before = self.places.find(&self.folder).map(|place| place.tree);
+        let list = RoadmapList::new(roadmaps, before.as_ref());
+        match self.console.ask(list).await? {
+            Answer::Given(tree) => Ok(Step::Kind(tree)),
+            Answer::Back => Ok(Step::SignIn),
+            Answer::Leave => Ok(Step::Leave),
         }
     }
 
@@ -238,7 +214,7 @@ impl Steps {
         if let Some(place) = &before {
             list = list.marking(&place.kind);
         }
-        let kind = match self.console.choose(list).await? {
+        let kind = match self.console.ask(list).await? {
             Answer::Given(kind) => kind,
             Answer::Back => return Ok(Step::Roadmap),
             Answer::Leave => return Ok(Step::Leave),
@@ -274,14 +250,14 @@ impl Steps {
             place.kind.as_str(),
             place.title
         );
-        let answer = self.console.choose(List::new(&title, choices)).await?;
+        let answer = self.console.ask(List::new(&title, choices)).await?;
         Ok(answer.or_back_to(Step::Kind(place.tree)))
     }
 
     async fn type_command(&mut self, place: Place) -> io::Result<Step> {
         let question = "Type the command that starts your agent, with its arguments";
 
-        match self.console.ask(question).await? {
+        match self.console.ask(Line::new(question)).await? {
             Answer::Given(command) => Ok(Step::Run(place, command)),
             Answer::Back => Ok(Step::Agent(place)),
             Answer::Leave => Ok(Step::Leave),
@@ -329,7 +305,7 @@ impl Steps {
             }
         };
 
-        let answer = self.console.choose(list).await?;
+        let answer = self.console.ask(list).await?;
         Ok(answer.or_back_to(before))
     }
 }

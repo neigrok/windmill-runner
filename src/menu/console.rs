@@ -6,17 +6,10 @@ use std::time::Duration;
 
 use tokio::time::sleep;
 
-use crate::menu::list::List;
 use crate::menu::page::{Body, Page};
+use crate::menu::question::{Answer, Question};
 use crate::terminal::keys::{Key, KeyReader};
 use crate::terminal::tty::Input;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answer<T> {
-    Given(T),
-    Back,
-    Leave,
-}
 
 // Shows the menu's pages and takes the person's answers. A terminal that is closed answers that they leave.
 pub struct Console<W: Write> {
@@ -41,47 +34,13 @@ impl<W: Write> Console<W> {
         }
     }
 
-    pub async fn choose<T: Clone + PartialEq>(
-        &mut self,
-        mut list: List<T>,
-    ) -> io::Result<Answer<T>> {
+    pub async fn ask<Q: Question>(&mut self, mut question: Q) -> io::Result<Answer<Q::Given>> {
         loop {
-            match self.next_key(&list.page()).await? {
-                None | Some(Key::Interrupt) => return Ok(Answer::Leave),
-                Some(Key::Escape) => return Ok(Answer::Back),
-                Some(Key::Up) => list.move_up(),
-                Some(Key::Down) => list.move_down(),
-                Some(Key::Enter) => {
-                    if let Some(value) = list.marked() {
-                        return Ok(Answer::Given(value.clone()));
-                    }
-                }
-                Some(Key::Erase | Key::EraseLine | Key::Letter(_)) => {}
-            }
-        }
-    }
-
-    // A line of the person's own, which is never empty.
-    pub async fn ask(&mut self, question: &str) -> io::Result<Answer<String>> {
-        let mut text = String::new();
-
-        loop {
-            let page = Page::new(question, Body::Typed(text.clone()));
-            match self.next_key(&page).await? {
-                None | Some(Key::Interrupt) => return Ok(Answer::Leave),
-                Some(Key::Escape) => return Ok(Answer::Back),
-                Some(Key::Enter) => {
-                    let line = text.trim();
-                    if !line.is_empty() {
-                        return Ok(Answer::Given(line.to_owned()));
-                    }
-                }
-                Some(Key::Letter(letter)) => text.push(letter),
-                Some(Key::Erase) => {
-                    text.pop();
-                }
-                Some(Key::EraseLine) => text.clear(),
-                Some(Key::Up | Key::Down) => {}
+            let Some(key) = self.next_key(&question.page()).await? else {
+                return Ok(Answer::Leave);
+            };
+            if let Some(answer) = question.press(key) {
+                return Ok(answer);
             }
         }
     }
@@ -181,7 +140,7 @@ mod tests {
     use tokio::sync::watch;
 
     use super::*;
-    use crate::menu::list::Choice;
+    use crate::menu::list::{Choice, List};
     use crate::terminal::screen::Size;
 
     fn console() -> (UnboundedSender<Vec<u8>>, Console<Vec<u8>>) {
@@ -202,39 +161,29 @@ mod tests {
 
     #[tokio::test]
     async fn arrows_move_from_what_was_chosen_before_and_past_the_ends() {
-        let choose = async |pressed: &[u8]| {
+        let ask = async |pressed: &[u8]| {
             let (keys, mut console) = console();
             keys.send(pressed.to_vec()).unwrap();
-            console.choose(list()).await.unwrap()
+            console.ask(list()).await.unwrap()
         };
 
-        assert_eq!(choose(b"\r").await, Answer::Given("two"));
-        assert_eq!(choose(b"\x1b[A\r").await, Answer::Given("one"));
-        assert_eq!(choose(b"\x1bOB\r").await, Answer::Given("three"));
-        assert_eq!(choose(b"\x1b[B\x1b[B\r").await, Answer::Given("one"));
-        assert_eq!(choose(b"\x1bOA\x1bOA\r").await, Answer::Given("three"));
-        assert_eq!(choose(b"\x03").await, Answer::Leave);
+        assert_eq!(ask(b"\r").await, Answer::Given("two"));
+        assert_eq!(ask(b"\x1b[A\r").await, Answer::Given("one"));
+        assert_eq!(ask(b"\x1bOB\r").await, Answer::Given("three"));
+        assert_eq!(ask(b"\x1b[B\x1b[B\r").await, Answer::Given("one"));
+        assert_eq!(ask(b"\x1bOA\x1bOA\r").await, Answer::Given("three"));
+        assert_eq!(ask(b"\x03").await, Answer::Leave);
     }
 
     #[tokio::test]
     async fn an_escape_goes_back_and_an_arrow_that_comes_in_two_parts_does_not() {
         let (keys, mut console) = console();
         keys.send(b"\x1b".to_vec()).unwrap();
-        assert_eq!(console.choose(list()).await.unwrap(), Answer::Back);
+        assert_eq!(console.ask(list()).await.unwrap(), Answer::Back);
 
         keys.send(b"\x1b".to_vec()).unwrap();
         keys.send(b"[A\r".to_vec()).unwrap();
-        assert_eq!(console.choose(list()).await.unwrap(), Answer::Given("one"));
-    }
-
-    #[tokio::test]
-    async fn a_typed_line_can_be_corrected_and_is_never_empty() {
-        let (keys, mut console) = console();
-        keys.send(b"\r \rwrong\x15claude --model opuz\x7fs\r".to_vec()).unwrap();
-
-        let answer = console.ask("Type a command").await.unwrap();
-
-        assert_eq!(answer, Answer::Given("claude --model opus".to_owned()));
+        assert_eq!(console.ask(list()).await.unwrap(), Answer::Given("one"));
     }
 
     #[tokio::test]
@@ -259,7 +208,7 @@ mod tests {
 
         console.say("Say yes in your browser").unwrap();
         keys.send(b"\r".to_vec()).unwrap();
-        console.choose(list()).await.unwrap();
+        console.ask(list()).await.unwrap();
         terminal.process(&console.out);
         assert!(terminal.screen().hide_cursor());
         console.out.clear();

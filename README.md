@@ -39,8 +39,9 @@ Go to your project's folder, in a plain terminal or in one of [herdr](https://he
 `windmill-runner`. It opens a menu at the step that is next:
 
 1. **Sign in** to Windmill, in the browser.
-2. **Choose a roadmap.** The list shows how many nodes of each are done. One that it leaves out, such as a roadmap inside
-   a node, can be named by its id.
+2. **Choose a roadmap.** The list shows how many nodes of each are done. `/` searches it: type any part of a title, in
+   capitals or not. The list leaves out a roadmap inside a node. To open such a one, paste its id or its address into the
+   search.
 3. **Choose the kind of node** for your agent. The list shows how many of each are ready.
 4. **Start the agent**: `claude` or `opencode`, whichever is installed, or another command with its arguments, such as
    `claude --model opus`.
@@ -63,6 +64,7 @@ at the last step with the agent used last marked, so Enter starts it.
 |---|---|
 | `↑` `↓` | move. A list longer than the window scrolls |
 | Enter | choose |
+| `/` | search the roadmaps. Esc closes the search and shows the whole list again |
 | Esc | one step back. From the sign-in, which is the first step, it leaves |
 | Ctrl-C | leave |
 
