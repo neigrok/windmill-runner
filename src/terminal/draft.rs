@@ -18,6 +18,12 @@ impl Draft {
         self.letters > 0 || self.may_be_recalled
     }
 
+    // What stood there was sent, or thrown away.
+    pub fn clear(&mut self) {
+        self.letters = 0;
+        self.may_be_recalled = false;
+    }
+
     // Answers whether a person pressed it, and not the terminal spoke of itself.
     pub fn note(&mut self, pressed: &[u8]) -> bool {
         let keys = self.keys.read(pressed);
@@ -26,10 +32,7 @@ impl Draft {
         for key in keys {
             match key {
                 // Return sends it; Ctrl-C and Ctrl-U throw it away.
-                Key::Enter | Key::Interrupt | Key::EraseLine => {
-                    self.letters = 0;
-                    self.may_be_recalled = false;
-                }
+                Key::Enter | Key::Interrupt | Key::EraseLine => self.clear(),
                 Key::Erase => self.letters = self.letters.saturating_sub(1),
                 Key::Letter(_) => self.letters += 1,
                 Key::Up | Key::Down | Key::Control => self.may_be_recalled = true,

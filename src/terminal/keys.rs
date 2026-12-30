@@ -84,6 +84,9 @@ impl KeyReader {
                 }
             }
         }
+        if self.scanner.drop_string_start() {
+            keys.push(Key::Other);
+        }
 
         keys
     }
@@ -160,6 +163,17 @@ mod tests {
         let mouse_and_focus = "\x1b[<35;10;5M\x1b[<0;10;5m\x1b[I\x1b[O";
         let answers = "\x1b[?62;22c\x1b[12;40R\x1b[?1u\x1b]11;rgb:0/0/0\x1b\\\x1b[6;20;10t";
         assert_eq!(read(&format!("{mouse_and_focus}{answers}")), []);
+    }
+
+    #[test]
+    fn alt_with_a_letter_does_not_swallow_the_keys_after_it() {
+        let mut reader = KeyReader::default();
+
+        assert_eq!(reader.read(b"\x1bP"), [Key::Other]);
+        assert_eq!(reader.read(b"a"), [Key::Letter('a')]);
+
+        assert_eq!(reader.read(b"\x1b]11;rgb:0"), []);
+        assert_eq!(reader.read(b"/0/0\x1b\\"), []);
     }
 
     #[test]

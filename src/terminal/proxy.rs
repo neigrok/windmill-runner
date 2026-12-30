@@ -156,9 +156,8 @@ impl<W: Write> Proxy<W> {
                         wake_at = Some(Instant::now() + Self::SUSPENDED);
                     }
                     if self.draft.note(&pressed) {
-                        let may_hold_text = self.draft.may_hold_text();
                         self.agent.send_if_modified(|agent| {
-                            agent.attend(may_hold_text, time::Instant::now());
+                            agent.attend(time::Instant::now());
                             // The feeder sees it at its next look, and need not look for it.
                             false
                         });
@@ -178,6 +177,7 @@ impl<W: Write> Proxy<W> {
                 () = sleep_until(return_at.unwrap_or_else(Instant::now)), if return_at.is_some() => {
                     to_agent.push(b'\r');
                     return_at = None;
+                    self.draft.clear();
                     self.quiet_since = Instant::now();
                     self.stirred_at = Instant::now();
                 }
@@ -243,7 +243,8 @@ impl<W: Write> Proxy<W> {
             // The person or the agent may have moved since the roadmap was read.
             News::Reminder { message } => {
                 let is_needed = self.agent.borrow().needs_reminder(time::Instant::now());
-                self.reminder = (is_needed && self.message.is_none()).then_some(message);
+                let is_free = self.message.is_none() && !self.draft.may_hold_text();
+                self.reminder = (is_needed && is_free).then_some(message);
             }
             News::Checked { ready, has_current } => {
                 self.status.link = Link::Connected { ready };

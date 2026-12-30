@@ -59,7 +59,6 @@ pub struct Agent {
     remind_after: Duration,
     // Since when it has changed its state no more, and no person has pressed a key.
     alone_since: Option<Instant>,
-    may_have_unsent_text: bool,
     is_reminded: bool,
 }
 
@@ -72,7 +71,6 @@ impl Agent {
             forgotten: Vec::new(),
             remind_after,
             alone_since: None,
-            may_have_unsent_text: false,
             is_reminded: false,
         }
     }
@@ -101,9 +99,8 @@ impl Agent {
         is_new
     }
 
-    // A person pressed a key, and may have left text that they did not send.
-    pub fn attend(&mut self, may_have_unsent_text: bool, now: Instant) {
-        self.may_have_unsent_text = may_have_unsent_text;
+    // A person pressed a key.
+    pub fn attend(&mut self, now: Instant) {
         self.alone_since = Some(now);
     }
 
@@ -112,10 +109,7 @@ impl Agent {
         let alone_for = self.alone_since.map(|since| now.duration_since(since));
         let is_left_alone = alone_for.is_some_and(|time| time >= self.remind_after);
 
-        self.state == AgentState::Ready
-            && is_left_alone
-            && !self.may_have_unsent_text
-            && !self.is_reminded
+        self.state == AgentState::Ready && is_left_alone && !self.is_reminded
     }
 
     pub fn remind(&mut self) {
@@ -214,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_starts_the_time_again_and_unsent_text_stops_it() {
+    fn a_key_starts_the_time_again() {
         let start = Instant::now();
         let after = |minutes: u64| start + Duration::from_mins(minutes);
         let mut agent = Agent::new(Duration::from_mins(10));
@@ -224,15 +218,10 @@ mod tests {
         };
         agent.hear(ready, start);
 
-        agent.attend(false, after(9));
+        agent.attend(after(9));
+
         assert!(!agent.needs_reminder(after(18)));
         assert!(agent.needs_reminder(after(19)));
-
-        agent.attend(true, after(20));
-        assert!(!agent.needs_reminder(after(60)));
-        agent.attend(false, after(61));
-        assert!(!agent.needs_reminder(after(70)));
-        assert!(agent.needs_reminder(after(71)));
     }
 
     #[test]
@@ -251,7 +240,7 @@ mod tests {
                 state,
             };
             agent.hear(report, start);
-            agent.attend(false, start);
+            agent.attend(start);
             agent.needs_reminder(start + Duration::from_mins(60))
         });
 

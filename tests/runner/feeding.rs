@@ -310,9 +310,12 @@ async fn an_agent_that_stops_with_its_node_open_is_reminded_once_and_goes_on() {
         done"#,
     ];
 
+    // Ctrl-R can bring back an old text, and the runner's own return sends whatever stood there.
     let after = Duration::from_millis(200);
-    let nobody = async |_: Shown, _keys, _sizes| {};
-    let (_, shown) = run_reminded(after, folder.path(), &script.concat(), nobody).await;
+    let person = async |_: Shown, keys: UnboundedSender<Vec<u8>>, _sizes| {
+        keys.send(b"\x12".to_vec()).unwrap();
+    };
+    let (_, shown) = run_reminded(after, folder.path(), &script.concat(), person).await;
 
     // It stops again after the reminder and is told nothing for a second, until its node is done.
     assert_eq!(
