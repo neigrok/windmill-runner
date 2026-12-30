@@ -1,9 +1,71 @@
+pub mod claude;
+pub mod config;
 pub mod domain;
+pub mod errand_store;
+pub mod herdr;
+pub mod roadmaps;
+pub mod runner;
+pub mod terminals;
+pub mod windmill;
+pub mod worktrees;
 
-use std::process::ExitCode;
+use std::error::Error;
+use std::path::PathBuf;
+use std::time::Duration;
 
-pub fn start() -> ExitCode {
-    eprintln!("windmill-runner: it cannot take a node yet");
+use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
 
-    ExitCode::FAILURE
+use crate::claude::ClaudeCode;
+use crate::config::Config;
+use crate::errand_store::ErrandStore;
+use crate::herdr::Herdr;
+use crate::runner::Runner;
+use crate::windmill::Windmill;
+use crate::worktrees::Worktrees;
+
+const EVERY: Duration = Duration::from_secs(30);
+
+pub async fn run() -> Result<(), Box<dyn Error>> {
+    let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
+        return Err("usage: windmill-runner <config.json>".into());
+    };
+    let config = Config::read(&path)?;
+    let own_folder = config.workspace.join(config.tree.as_str());
+
+    let errands = ErrandStore::new(&own_folder.join("errands"))?;
+    let worktrees_folder = own_folder.join("worktrees");
+    let worktrees =
+        Worktrees::new(&config.repository, &worktrees_folder, config.tree.clone()).await?;
+
+    let http = reqwest::Client::builder().timeout(EVERY).build()?;
+    let windmill = Windmill::new(http, &config.endpoint, config.key, config.tree.clone());
+    let herdr = Herdr::new(&config.herdr, config.tree);
+    let claude = ClaudeCode {
+        program: config.claude,
+        model: config.model,
+        settings: config.settings,
+        permissions: config.permissions,
+        endpoint: config.endpoint,
+        key_command: config.key_command,
+    };
+    let mut runner = Runner::new(windmill, herdr, worktrees, errands, claude, config.kind);
+
+    // Ctrl-C, a stop and a closed terminal end the runner alone. The next start finds its sessions.
+    let stop = CancellationToken::new();
+    let mut interrupted = signal(SignalKind::interrupt())?;
+    let mut terminated = signal(SignalKind::terminate())?;
+    let mut hung_up = signal(SignalKind::hangup())?;
+    let stopped = stop.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = interrupted.recv() => {}
+            _ = terminated.recv() => {}
+            _ = hung_up.recv() => {}
+        }
+        stopped.cancel();
+    });
+
+    runner.run(EVERY, &stop).await?;
+    Ok(())
 }
