@@ -23,8 +23,8 @@ pub struct RoadmapTree {
     catalogue: Catalogue,
     open: BTreeSet<BranchId>,
     marked: Option<BranchId>,
-    // The tree opens at this one once it is found, as long as the person has not moved.
-    sought: Option<TreeId>,
+    // The tree opens at this one wherever it is found, until the person moves.
+    sought: Option<BranchId>,
     search: Option<Search>,
 }
 
@@ -63,12 +63,13 @@ impl RoadmapTree {
             catalogue: Catalogue::default(),
             open: BTreeSet::new(),
             marked: None,
-            sought: chosen_before,
+            sought: chosen_before.map(BranchId::Roadmap),
             search: None,
         }
     }
 
     pub fn list(&mut self, roadmaps: Vec<RoadmapEntry>) {
+        self.sought = self.sought.take().or_else(|| self.marked.clone());
         self.catalogue.list(roadmaps);
         self.settle();
     }
@@ -85,12 +86,16 @@ impl RoadmapTree {
     // The mark stays on its roadmap while others come in around it, so that Enter takes the one the person saw.
     fn settle(&mut self) {
         let positions = self.catalogue.walk();
-        let sought = self.sought.clone().map(BranchId::Roadmap);
-        let found = positions.iter().find(|position| Some(position.branch.id()) == sought.as_ref());
+        let sought = self.sought.as_ref().filter(|_| self.search.is_none());
+        let found = positions.iter().find(|position| Some(position.branch.id()) == sought);
         if let Some(position) = found {
             self.open.extend(position.above.iter().map(|branch| branch.id().clone()));
-            self.marked = sought;
-            self.sought = None;
+            self.marked = sought.cloned();
+
+            // Where it was at the last read, it may be no more.
+            if position.above.iter().all(|branch| *branch.reading() == Reading::Done) {
+                self.sought = None;
+            }
         }
 
         self.marked = self.rows().marked().cloned();
@@ -169,6 +174,7 @@ impl RoadmapTree {
     fn detail(branch: &Branch) -> String {
         match branch.content() {
             Content::Folder => format!("folder of {}", branch.inside().len()),
+            Content::Roadmap { total: 0, .. } => String::new(),
             Content::Roadmap { done, total } => format!("{done} of {total} done"),
         }
     }
@@ -199,10 +205,11 @@ impl RoadmapTree {
 
         match marked {
             BranchId::Roadmap(tree) => {
-                self.sought = Some(tree.clone());
+                self.sought = self.marked.clone();
                 Some(Answer::Given(Picked::Roadmap(tree)))
             }
             BranchId::Folder(_) => {
+                self.sought = None;
                 if was_searching || !self.open.remove(&marked) {
                     self.open.insert(marked);
                 }
@@ -228,8 +235,6 @@ impl Question for RoadmapTree {
     }
 
     fn press(&mut self, key: Key) -> Option<Answer<Picked>> {
-        self.sought = None;
-
         match (key, &mut self.search) {
             (Key::Interrupt, _) => return Some(Answer::Leave),
             (Key::Escape, None) => return Some(Answer::Back),
@@ -242,10 +247,15 @@ impl Question for RoadmapTree {
                 let mut rows = self.rows();
                 rows.press(key);
                 self.marked = rows.marked().cloned();
+                self.sought = None;
             }
 
-            (Key::Right, None) => self.open.extend(self.marked.clone()),
+            (Key::Right, None) => {
+                self.open.extend(self.marked.clone());
+                self.sought = None;
+            }
             (Key::Left, None) => {
+                self.sought = None;
                 let marked = self.marked.clone()?;
                 let positions = self.catalogue.walk();
                 let position = positions.iter().find(|position| *position.branch.id() == marked)?;
@@ -501,6 +511,44 @@ mod tests {
             [
                 "  ▸ Work  folder of 2",
                 "❯   Дорожная карта БОЛЬШОЙ задачи  1 of 10 done",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_roadmap_chosen_before_is_still_found_after_a_failed_read_and_a_search() {
+        let mut roadmaps = RoadmapTree::new(Some(id(4)));
+        roadmaps.list(top());
+        roadmaps.claim();
+        roadmaps.fill(&id(1), Err("Windmill is busy".to_owned()));
+
+        press(&mut roadmaps, "/small\x1b[27u");
+        assert_eq!(press(&mut roadmaps, "r"), [Answer::Given(Picked::Reload)]);
+        roadmaps.list(top());
+        read_all(&mut roadmaps);
+
+        assert_eq!(view(&roadmaps)[3], "❯     ▸ Big task  1 of 10 done");
+    }
+
+    #[test]
+    fn the_mark_follows_a_roadmap_that_was_moved() {
+        let listed = || vec![entry(1, "Original roadmap"), entry(2, "Small roadmap")];
+        let mut roadmaps = RoadmapTree::new(Some(id(3)));
+        roadmaps.list(listed());
+        roadmaps.fill(&id(1), Ok(vec![entry(3, "Big task")]));
+        roadmaps.fill(&id(2), Ok(vec![]));
+
+        roadmaps.list(listed());
+        roadmaps.fill(&id(1), Ok(vec![]));
+        roadmaps.fill(&id(2), Ok(vec![entry(3, "Big task")]));
+        roadmaps.fill(&id(3), Ok(vec![]));
+
+        assert_eq!(
+            view(&roadmaps)[1..4],
+            [
+                "    Original roadmap  1 of 10 done",
+                "  ▾ Small roadmap  1 of 10 done",
+                "❯     Big task  1 of 10 done",
             ]
         );
     }

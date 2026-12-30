@@ -93,7 +93,7 @@ async fn the_persons_roadmaps_are_listed_with_their_folders_and_those_inside_the
     assert_eq!(
         windmill.list_inside(&tree()).await.unwrap(),
         [
-            entry("t_2", "Split task", 2, 5, None),
+            entry("t_2", "Split task", 0, 0, None),
             entry("t_00000000000000aa", "Roadmap inside a node", 0, 3, None),
         ]
     );

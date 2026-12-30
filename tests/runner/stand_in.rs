@@ -214,15 +214,15 @@ impl StandIn {
             ("roadmap_find_nodes", cursor) => {
                 assert_eq!(params["arguments"]["owns"], true);
                 match (params["arguments"]["treeId"].as_str(), cursor) {
+                    // Windmill has not looked into the first one.
                     (Some("t_1"), Value::Null) => {
-                        json!({"count": 2, "nextCursor": "page-2", "nodes": [{
-                            "id": "split-task",
-                            "opens": {"treeId": "t_2", "title": "Split task", "state": "open"},
-                            "subtree": {"id": "t_2", "done": 2, "total": 5, "state": "open"},
-                        }]})
+                        json!({"count": 2, "nextCursor": "page-2", "nodes": [
+                            {"id": "split-task", "label": "Split task", "subtree": {"id": "t_2"}},
+                        ]})
                     }
                     (Some("t_1"), _) => json!({"count": 2, "nodes": [{
                         "id": "side-task",
+                        "label": "Side task",
                         "opens": {"treeId": "t_00000000000000aa", "title": "Roadmap inside a node", "state": "open"},
                         "subtree": {"id": "t_00000000000000aa", "done": 0, "total": 3, "state": "open"},
                     }]}),

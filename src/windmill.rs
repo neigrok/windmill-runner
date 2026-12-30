@@ -72,10 +72,11 @@ struct OwnerPageIn {
     next_cursor: Option<String>,
 }
 
-// A node that owns a roadmap.
+// A node that owns a roadmap. Where Windmill has not looked into that one, it leaves out its title and counts.
 #[derive(Deserialize)]
 struct OwnerIn {
-    opens: OpensIn,
+    label: String,
+    opens: Option<OpensIn>,
     subtree: SubtreeIn,
 }
 
@@ -87,7 +88,9 @@ struct OpensIn {
 #[derive(Deserialize)]
 struct SubtreeIn {
     id: String,
+    #[serde(default)]
     done: u64,
+    #[serde(default)]
     total: u64,
 }
 
@@ -285,7 +288,7 @@ impl Roadmaps for Windmill {
             let mut arguments = json!({
                 "treeId": tree.as_str(),
                 "owns": true,
-                "fields": ["opens", "subtree"],
+                "fields": ["label", "opens", "subtree"],
             });
             if let Some(cursor) = &cursor {
                 arguments["cursor"] = json!(cursor);
@@ -295,7 +298,7 @@ impl Roadmaps for Windmill {
             entries.extend(page.nodes.into_iter().filter_map(|owner| {
                 Some(RoadmapEntry {
                     id: TreeId::new(&owner.subtree.id).ok()?,
-                    title: owner.opens.title,
+                    title: owner.opens.map_or(owner.label, |opens| opens.title),
                     done: owner.subtree.done,
                     total: owner.subtree.total,
                     folder: None,
