@@ -1,3 +1,5 @@
+pub mod domain;
+
 use std::process::ExitCode;
 
 pub fn start() -> ExitCode {
