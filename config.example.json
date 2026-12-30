@@ -1,0 +1,9 @@
+{
+  "endpoint": "https://windmill.works/mcp",
+  "keyCommand": "security find-generic-password -s windmill-agent-dev-1 -w",
+  "tree": "t_0123456789abcdef",
+  "kind": "Developer",
+  "repository": "/absolute/path/to/the/clone",
+  "workspace": "/absolute/path/to/agents/dev-1",
+  "codingAgent": "opencode"
+}

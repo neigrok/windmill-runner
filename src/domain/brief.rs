@@ -28,6 +28,14 @@ pub struct Brief {
 }
 
 impl Brief {
+    // How the runner learns that a session is ready for what comes next.
+    const WHEN_YOU_STOP: &'static str = "
+# When you stop
+
+Mark your node complete when it is done. If you need the owner, put a node of theirs in front of yours and end your
+turn: you are told when yours can be worked again.
+";
+
     pub fn new(
         tree: TreeId,
         node: NodeId,
@@ -59,6 +67,7 @@ impl Brief {
         for guide in &self.guides {
             let _ = write!(message, "\n## {}\n\n{}\n", guide.title, guide.text);
         }
+        message.push_str(Self::WHEN_YOU_STOP);
 
         message
     }
@@ -128,7 +137,13 @@ mod tests {
              \n\
              ## Smaller roadmap\n\
              \n\
-             Test everything.\n"
+             Test everything.\n\
+             \n\
+             # When you stop\n\
+             \n\
+             Mark your node complete when it is done. If you need the owner, put a node of theirs in front of yours \
+             and end your\n\
+             turn: you are told when yours can be worked again.\n"
         );
     }
 }

@@ -26,9 +26,7 @@ struct ConfigFile {
     repository: PathBuf,
     workspace: PathBuf,
     coding_agent: CodingAgentName,
-    settings: PathBuf,
-    model: String,
-    program: Option<PathBuf>,
+    command: Option<Vec<String>>,
     herdr: Option<PathBuf>,
 }
 
@@ -39,20 +37,16 @@ pub enum CodingAgentName {
     OpenCode,
 }
 
-// One agent: the roadmap and the kind it serves, where it works and what its sessions run with.
+// One agent: the roadmap and the kind it serves, where it works and the command that starts it.
 pub struct Config {
     pub endpoint: String,
     pub key: AgentKey,
-    pub key_command: String,
     pub tree: TreeId,
     pub kind: KindLabel,
     pub repository: PathBuf,
     pub workspace: PathBuf,
     pub coding_agent: CodingAgentName,
-    pub settings: PathBuf,
-    pub permissions: String,
-    pub model: String,
-    pub program: PathBuf,
+    pub command: Vec<String>,
     pub herdr: PathBuf,
 }
 
@@ -69,7 +63,6 @@ impl Config {
         let folders = [
             ("repository", &file.repository),
             ("workspace", &file.workspace),
-            ("settings", &file.settings),
         ];
         if let Some((field, path)) = folders.into_iter().find(|(_, path)| !path.is_absolute()) {
             return Err(ConfigError::Invalid {
@@ -86,11 +79,6 @@ impl Config {
             field: "kind",
             reason: "it is blank".to_owned(),
         })?;
-        let permissions =
-            fs::read_to_string(&file.settings).map_err(|error| ConfigError::Invalid {
-                field: "settings",
-                reason: format!("{}: {error}", file.settings.display()),
-            })?;
 
         // Whatever the command printed stays out of the error: it may be the key.
         let printed = Command::new("sh").args(["-c", &file.key_command]).output();
@@ -106,24 +94,27 @@ impl Config {
             });
         }
 
-        let usual_program = match file.coding_agent {
+        let usual_command = match file.coding_agent {
             CodingAgentName::Claude => "claude",
             CodingAgentName::OpenCode => "opencode",
         };
+        let command = file.command.unwrap_or_else(|| vec![usual_command.to_owned()]);
+        if command.is_empty() {
+            return Err(ConfigError::Invalid {
+                field: "command",
+                reason: "it is empty".to_owned(),
+            });
+        }
 
         Ok(Config {
             endpoint: file.endpoint,
             key: AgentKey::new(&key),
-            key_command: file.key_command,
             tree,
             kind,
             repository: file.repository,
             workspace: file.workspace,
             coding_agent: file.coding_agent,
-            settings: file.settings,
-            permissions,
-            model: file.model,
-            program: file.program.unwrap_or_else(|| PathBuf::from(usual_program)),
+            command,
             herdr: file.herdr.unwrap_or_else(|| PathBuf::from("herdr-core")),
         })
     }
@@ -138,8 +129,6 @@ mod tests {
     #[test]
     fn a_failed_key_command_is_named_and_what_it_printed_is_not() {
         let folder = tempfile::tempdir().unwrap();
-        let list = folder.path().join("permissions.json");
-        fs::write(&list, "{}").unwrap();
         let path = folder.path().join("config.json");
         let file = json!({
             "endpoint": "https://example.com/mcp",
@@ -149,8 +138,6 @@ mod tests {
             "repository": folder.path(),
             "workspace": folder.path(),
             "codingAgent": "opencode",
-            "settings": list,
-            "model": "synthetic/model",
         });
         fs::write(&path, file.to_string()).unwrap();
 
