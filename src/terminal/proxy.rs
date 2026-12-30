@@ -217,7 +217,7 @@ impl<W: Write> Proxy<W> {
         self.stirred_at = Instant::now();
 
         if report.state == AgentState::Working {
-            self.draft.note_work();
+            self.draft.note_work(time::Instant::now());
             if let Some(message) = self.message.take_if(|message| message.typed_at.is_some()) {
                 self.agent.send_modify(|agent| agent.start(message.node));
             }

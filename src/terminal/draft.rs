@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use crate::domain::agent::AgentState;
 use crate::terminal::keys::{Key, KeyReader};
 
@@ -15,10 +17,13 @@ enum Uncounted {
     #[default]
     Nothing,
     Possible,
-    Returned,
+    Returned(Instant),
 }
 
 impl Draft {
+    // An agent says at once that it works on what was sent. Later it has woken by itself.
+    const WORKS_WITHIN: Duration = Duration::from_secs(2);
+
     pub fn is_empty(&self) -> bool {
         self.letters == 0
     }
@@ -34,12 +39,13 @@ impl Draft {
         self.uncounted = Uncounted::Nothing;
     }
 
-    // The agent starts to work, so a return before it did send the text and not only choose from a list.
-    pub fn note_work(&mut self) {
-        self.uncounted = match self.uncounted {
-            Uncounted::Possible => Uncounted::Possible,
-            Uncounted::Nothing | Uncounted::Returned => Uncounted::Nothing,
-        };
+    // The agent starts to work, so a return just before it did send the text and not only choose from a list.
+    pub fn note_work(&mut self, now: Instant) {
+        if let Uncounted::Returned(at) = self.uncounted
+            && now.duration_since(at) < Self::WORKS_WITHIN
+        {
+            self.uncounted = Uncounted::Nothing;
+        }
     }
 
     // Answers whether a person pressed it, and not the terminal spoke of itself.
@@ -57,7 +63,7 @@ impl Draft {
                     let is_queued =
                         agent == AgentState::Working && self.uncounted == Uncounted::Nothing;
                     if !is_queued {
-                        self.uncounted = Uncounted::Returned;
+                        self.uncounted = Uncounted::Returned(Instant::now());
                     }
                 }
                 Key::Interrupt | Key::EraseLine => {
@@ -103,7 +109,7 @@ mod tests {
             let mut draft = Draft::default();
             draft.note(keys, AgentState::Ready);
             let before_work = draft.may_hold_text();
-            draft.note_work();
+            draft.note_work(Instant::now());
             (before_work, draft.may_hold_text())
         };
 
@@ -116,6 +122,16 @@ mod tests {
 
         assert_eq!(may_hold_text_after(b"fix it\r"), (true, false));
         assert_eq!(may_hold_text_after(b"\x1b[5~a\x7f"), (false, false));
+    }
+
+    #[test]
+    fn an_agent_that_wakes_by_itself_shows_nothing_of_a_return_long_before() {
+        let mut draft = Draft::default();
+
+        draft.note(b"\x12\r", AgentState::Ready);
+        draft.note_work(Instant::now() + Duration::from_mins(1));
+
+        assert!(draft.may_hold_text());
     }
 
     #[test]

@@ -57,11 +57,11 @@ impl KeyReader {
 
     // Whether it may be a key, or a sequence that was cut. Only time tells them apart.
     pub fn holds_key(&self) -> bool {
-        self.scanner.holds_key()
+        self.pasted.is_none() && self.scanner.holds_key()
     }
 
     pub fn take_late_key(&mut self) -> Option<Key> {
-        if self.read_at.is_none_or(|at| at.elapsed() < Self::ALONE) {
+        if !self.holds_key() || self.read_at.is_none_or(|at| at.elapsed() < Self::ALONE) {
             return None;
         }
 
@@ -73,7 +73,10 @@ impl KeyReader {
     }
 
     pub fn read(&mut self, pressed: &[u8]) -> Vec<Key> {
-        let mut keys = Vec::from_iter(self.take_late_key());
+        // The rest of a cut sequence can be late on a slow line. Nobody types it as one piece.
+        let is_rest = matches!(pressed, [b'[' | b'O', _, ..]);
+        let late_key = if is_rest { None } else { self.take_late_key() };
+        let mut keys = Vec::from_iter(late_key);
         self.read_at = Some(Instant::now());
 
         for piece in self.scanner.scan(pressed) {
@@ -224,6 +227,22 @@ mod tests {
         assert_eq!(reader.read(b"a\x1b"), [Key::Other, Key::Letter('a')]);
         thread::sleep(KeyReader::ALONE);
         assert_eq!(reader.read(b"b"), [Key::Escape, Key::Letter('b')]);
+    }
+
+    #[test]
+    fn a_sequence_that_was_cut_is_read_whole_however_late_its_rest_comes() {
+        let mut reader = KeyReader::default();
+
+        assert_eq!(reader.read(b"\x1b"), []);
+        thread::sleep(KeyReader::ALONE);
+        assert_eq!(reader.read(b"[A"), [Key::Up]);
+
+        // The end of a paste, even in three parts.
+        assert_eq!(reader.read(b"\x1b[200~a\x1b"), [Key::Letter('a')]);
+        thread::sleep(KeyReader::ALONE);
+        assert_eq!(reader.read(b"["), []);
+        thread::sleep(KeyReader::ALONE);
+        assert_eq!(reader.read(b"201~\r"), [Key::Enter]);
     }
 
     #[test]
