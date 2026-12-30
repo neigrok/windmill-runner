@@ -32,7 +32,8 @@ Every 30 seconds it looks at its terminals and the roadmap, then does one step.
 - **Which node.** A node it holds that can be worked again comes first. Otherwise it is the first available node of its
   kind, in the roadmap's order, that opens no roadmap. It works one at a time.
 - **Where.** `<workspace>/<roadmap>/worktrees/<node>`, on the branch `agent/<roadmap>/<node>`, from a fresh
-  `origin/main`. When the node is done the worktree goes and the branch stays. A worktree with uncommitted work stays.
+  `origin/main`. When the node is done the worktree goes, with the files git ignores in it, and
+  the branch stays. A worktree with uncommitted work stays.
 - **A question.** The session puts an Owner node in front of its own and stops. The runner takes other nodes meanwhile,
   and the same session goes on once its node is available again.
 - **A session that stops early** is reminded once. After that the runner says it needs you.
@@ -44,10 +45,11 @@ The sessions show up in herdr's app in a space of their own. You can read along 
 ## What a session may do
 
 `permissions.json` is the whole list, and everything else is refused without asking. A session cannot merge, pushes only
-its own branch, cannot delete nodes or roadmaps, and sees none of gym's tools.
+its own branch, cannot edit `.github`, cannot delete nodes or roadmaps, and sees none of gym's tools.
 
 The list is no wall. A build or a test runs code the session wrote, with everything your user account may do. That
-includes the key, which today opens the whole Windmill account.
+includes the key, which today opens the whole Windmill account, and writing the workflow its list keeps it from
+editing. A pushed workflow runs before anybody has reviewed it, so protect `main` in the repository's settings.
 
 Sessions run on the Claude subscription this Mac is signed in to. The runner cannot see one move on to paid extra usage,
 so turn that off in your Claude account if you do not want it.

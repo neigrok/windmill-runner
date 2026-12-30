@@ -40,7 +40,7 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
 
     let http = reqwest::Client::builder().timeout(EVERY).build()?;
     let windmill = Windmill::new(http, &config.endpoint, config.key, config.tree.clone());
-    let herdr = Herdr::new(&config.herdr, config.tree);
+    let herdr = Herdr::new(&config.herdr, config.tree.clone());
     let claude = ClaudeCode {
         program: config.claude,
         model: config.model,
@@ -49,7 +49,15 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
         endpoint: config.endpoint,
         key_command: config.key_command,
     };
-    let mut runner = Runner::new(windmill, herdr, worktrees, errands, claude, config.kind);
+    let mut runner = Runner::new(
+        windmill,
+        herdr,
+        worktrees,
+        errands,
+        claude,
+        config.tree,
+        config.kind,
+    );
 
     // Ctrl-C, a stop and a closed terminal end the runner alone. The next start finds its sessions.
     let stop = CancellationToken::new();

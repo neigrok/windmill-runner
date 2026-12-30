@@ -47,6 +47,7 @@ struct ContentIn {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TreePageIn {
+    seq: u64,
     tree: TreeIn,
     next_cursor: Option<String>,
 }
@@ -199,6 +200,7 @@ impl Windmill {
 impl Roadmaps for Windmill {
     async fn read_roadmap(&self) -> Result<Roadmap, RoadmapsError> {
         let mut nodes = Vec::new();
+        let mut first_seq: Option<u64> = None;
         let mut cursor: Option<String> = None;
 
         loop {
@@ -212,6 +214,14 @@ impl Roadmaps for Windmill {
                 arguments["cursor"] = json!(cursor);
             }
             let page: TreePageIn = self.call(Self::GET_TREE, arguments).await?;
+
+            // A node that moved between two pages could be missing from both.
+            if *first_seq.get_or_insert(page.seq) != page.seq {
+                return Err(RoadmapsError::Unreadable {
+                    tool: Self::GET_TREE,
+                    reason: "the roadmap changed between two of its pages".to_owned(),
+                });
+            }
 
             for node in page.tree.nodes {
                 // A node with an unusual id is never taken, and must not hide the others.
@@ -227,7 +237,8 @@ impl Roadmaps for Windmill {
 
             cursor = page.next_cursor;
             if cursor.is_none() {
-                return Ok(Roadmap::new(nodes));
+                let labels = page.tree.kinds.iter().filter_map(|kind| KindLabel::new(&kind.label));
+                return Ok(Roadmap::new(labels.collect(), nodes));
             }
         }
     }

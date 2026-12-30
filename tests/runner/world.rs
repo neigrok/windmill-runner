@@ -24,6 +24,8 @@ pub struct Scene {
     pub sessions: HashMap<SessionId, (NodeId, SessionState)>,
     pub failures: VecDeque<RoadmapsError>,
     pub completes_when_looked_at: Option<&'static str>,
+    pub kind_is_gone: bool,
+    pub opens_fail: bool,
     pub events: Vec<String>,
 }
 
@@ -40,7 +42,12 @@ impl Roadmaps for FakeRoadmaps {
             let id = NodeId::new(id).unwrap();
             Node::new(id, KindLabel::new("Developer"), *state, false)
         });
-        Ok(Roadmap::new(nodes.collect()))
+        let kinds = if scene.kind_is_gone {
+            None
+        } else {
+            KindLabel::new("Developer")
+        };
+        Ok(Roadmap::new(kinds.into_iter().collect(), nodes.collect()))
     }
 
     async fn read_brief(&self, node: &NodeId) -> Result<Brief, RoadmapsError> {
@@ -69,6 +76,11 @@ impl Terminals for FakeTerminals {
 
     async fn open(&self, launch: &Launch) -> Result<(), TerminalsError> {
         let mut scene = self.0.borrow_mut();
+        if scene.opens_fail {
+            return Err(TerminalsError::Silent {
+                method: "terminal.run",
+            });
+        }
         let opened_by = launch.arguments[launch.arguments.len() - 3].clone();
         scene.events.push(format!("open {} {opened_by}", launch.node.as_str()));
         scene.sessions.insert(launch.session, (launch.node.clone(), SessionState::Working));
@@ -170,6 +182,7 @@ impl World {
             Worktrees::new(&clone, &self.worktrees(), tree).await.unwrap(),
             ErrandStore::new(&self.folder.path().join("errands")).unwrap(),
             claude,
+            TreeId::new("t_0000000000000001").unwrap(),
             KindLabel::new("Developer").unwrap(),
         )
     }
@@ -183,7 +196,7 @@ impl World {
         names
     }
 
-    fn worktrees(&self) -> PathBuf {
+    pub fn worktrees(&self) -> PathBuf {
         self.folder.path().join("worktrees")
     }
 

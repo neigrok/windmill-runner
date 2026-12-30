@@ -1,3 +1,4 @@
+use std::fs;
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
@@ -81,7 +82,7 @@ async fn a_question_leaves_the_runner_free_and_its_answer_goes_to_the_same_sessi
             "open big-task --session-id",
             "open small-task --session-id",
             "close small-task",
-            "type Your node `big-task` can be worked again.",
+            "type Your node `big-task` in the roadmap `t_0000000000000001` can be worked again.",
         ]
     );
 }
@@ -151,4 +152,85 @@ async fn a_failure_stops_the_runner_until_one_look_has_gone_well() {
     world.scene.borrow_mut().failures.extend([busy(), RoadmapsError::KeyRefused]);
     let stopped = runner.run(every, &never).await.unwrap_err();
     assert_eq!(stopped.to_string(), RoadmapsError::KeyRefused.to_string());
+}
+
+#[tokio::test]
+async fn a_session_that_stops_early_is_reminded_once_and_then_left_to_the_owner() {
+    let world = World::new(&[("big-task", NodeState::Available)]);
+    let mut runner = world.start_runner().await;
+    runner.do_round().await.unwrap();
+
+    let mut news = Vec::new();
+    for _ in 0..3 {
+        world.scene.borrow_mut().set_session("big-task", SessionState::Idle);
+        news.push(runner.do_round().await.unwrap().unwrap());
+    }
+
+    let called =
+        "big-task: its session stopped twice and the node is still available. Type to it to go on";
+    let reminded = "big-task: its session stopped early and is reminded";
+    assert_eq!(news, [reminded, called, called]);
+    assert_eq!(
+        world.scene.borrow_mut().take_events(),
+        ["open big-task --session-id", "type You stopped,"]
+    );
+}
+
+#[tokio::test]
+async fn a_node_whose_terminal_did_not_open_is_still_held_after_a_restart() {
+    let world = World::new(&[("big-task", NodeState::Available)]);
+    let mut first_runner = world.start_runner().await;
+    world.scene.borrow_mut().opens_fail = true;
+    first_runner.do_round().await.unwrap_err();
+    drop(first_runner);
+
+    world.scene.borrow_mut().opens_fail = false;
+    let mut second_runner = world.start_runner().await;
+    second_runner.do_round().await.unwrap();
+
+    assert_eq!(
+        world.scene.borrow_mut().take_events(),
+        ["open big-task --resume"]
+    );
+}
+
+#[tokio::test]
+async fn a_finished_node_with_uncommitted_work_is_let_go_once_and_its_worktree_stays() {
+    let world = World::new(&[("big-task", NodeState::Available)]);
+    let mut runner = world.start_runner().await;
+    runner.do_round().await.unwrap();
+    fs::write(
+        world.worktrees().join("big-task/notes.txt"),
+        "Uncommitted notes",
+    )
+    .unwrap();
+
+    world.scene.borrow_mut().set_node("big-task", NodeState::Complete);
+    world.scene.borrow_mut().set_session("big-task", SessionState::Idle);
+    let let_go = runner.do_round().await.unwrap().unwrap();
+    let after = runner.do_round().await.unwrap();
+
+    assert!(let_go.contains("Its worktree stays at"));
+    assert_eq!(after, None);
+    assert_eq!(world.worktree_names(), ["big-task"]);
+}
+
+#[tokio::test]
+async fn no_node_is_let_go_while_the_legend_lacks_the_agents_kind() {
+    let world = World::new(&[("big-task", NodeState::Available)]);
+    let mut runner = world.start_runner().await;
+    runner.do_round().await.unwrap();
+    world.scene.borrow_mut().set_session("big-task", SessionState::Idle);
+
+    world.scene.borrow_mut().kind_is_gone = true;
+    let refused = runner.do_round().await.unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        "the roadmap's legend has no kind with the agent's label"
+    );
+    assert_eq!(
+        world.scene.borrow_mut().take_events(),
+        ["open big-task --session-id"]
+    );
 }

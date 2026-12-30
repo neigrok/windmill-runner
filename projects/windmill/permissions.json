@@ -40,6 +40,7 @@
       "Bash(mkdir *)"
     ],
     "deny": [
+      "Edit(./.github/**)",
       "mcp__windmill__gym_*",
       "mcp__windmill__roadmap_delete_*",
       "mcp__windmill__roadmap_remove_kind",

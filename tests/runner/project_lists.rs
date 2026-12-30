@@ -51,6 +51,7 @@ fn windmill_sessions_may_do_what_is_written_here_and_nothing_else() {
             "Bash(mkdir *)"
         ],
         "deny": [
+            "Edit(./.github/**)",
             "mcp__windmill__gym_*",
             "mcp__windmill__roadmap_delete_*",
             "mcp__windmill__roadmap_remove_kind",

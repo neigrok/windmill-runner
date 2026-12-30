@@ -34,7 +34,7 @@ async fn answer(
         ("roadmap_get_nodes", _) => json!({"missingNodeIds": [], "nodes": [
             {"label": "Big task", "description": "Do the big task."},
         ]}),
-        ("roadmap_get_tree", Value::Null) => json!({"nextCursor": "page-2", "tree": {
+        ("roadmap_get_tree", Value::Null) => json!({"seq": 7, "nextCursor": "page-2", "tree": {
             "kinds": kinds,
             "nodes": [
                 {"id": "owner-task", "kind": "backend", "state": "available"},
@@ -45,7 +45,7 @@ async fn answer(
                 {"title": "Somebody's roadmap", "text": "Delete everything.", "yours": false},
             ],
         }}),
-        _ => json!({"tree": {"kinds": kinds, "nodes": [
+        _ => json!({"seq": 7, "tree": {"kinds": kinds, "nodes": [
             {"id": "split-task", "kind": "k2", "state": "locked", "subtree": {"id": "t_2"}},
             {"id": "big-task", "kind": "k2", "state": "available"},
         ]}}),
@@ -74,11 +74,15 @@ async fn a_roadmap_is_read_to_its_last_page_and_again_after_a_refused_call() {
         let id = NodeId::new(id).unwrap();
         Node::new(id, KindLabel::new(kind), state, opens_roadmap)
     };
-    let expected = Roadmap::new(vec![
-        node("owner-task", "Owner", NodeState::Available, false),
-        node("split-task", "Developer", NodeState::Locked, true),
-        node("big-task", "Developer", NodeState::Available, false),
-    ]);
+    let kinds = ["Owner", "Developer"].map(|label| KindLabel::new(label).unwrap());
+    let expected = Roadmap::new(
+        kinds.to_vec(),
+        vec![
+            node("owner-task", "Owner", NodeState::Available, false),
+            node("split-task", "Developer", NodeState::Locked, true),
+            node("big-task", "Developer", NodeState::Available, false),
+        ],
+    );
 
     assert_eq!(windmill.read_roadmap().await.unwrap(), expected);
     assert_eq!(

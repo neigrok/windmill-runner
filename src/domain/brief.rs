@@ -65,8 +65,8 @@ impl Brief {
 
     pub fn takeover_message(&self) -> String {
         format!(
-            "{}\nAn earlier session worked on this node and its conversation is lost. Before you go on, read what it \
-             left on the node, on the nodes in front of it and in your folder.\n",
+            "{}\nAn earlier session worked on this node, and its conversation is gone. Before you go on, read what it \
+             left on the node, on the nodes in front of it and on your branch, and merge origin/main.\n",
             self.first_message()
         )
     }
@@ -80,15 +80,16 @@ pub enum Nudge {
 }
 
 impl Nudge {
-    pub fn message(self, node: &NodeId) -> String {
+    pub fn message(self, tree: &TreeId, node: &NodeId) -> String {
+        let tree = tree.as_str();
         let node = node.as_str();
         match self {
             Nudge::Unlocked => format!(
-                "Your node `{node}` can be worked again. Read it and the nodes in front of it: if you asked a question, \
+                "Your node `{node}` in the roadmap `{tree}` can be worked again. Read it and the nodes in front of it: if you asked a question, \
                  its answer is written on it. Then carry on from where you stopped."
             ),
             Nudge::Reminder => format!(
-                "You stopped, but your node `{node}` is still available. Read it and the nodes in front of it, then \
+                "You stopped, but your node `{node}` in the roadmap `{tree}` is still available. Read it and the nodes in front of it, then \
                  finish it. If you need the owner, put a question node in front of it. If it is done, write the \
                  evidence on it and complete it."
             ),

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use thiserror::Error;
@@ -8,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use crate::claude::{ClaudeCode, Opening};
 use crate::domain::brief::Nudge;
 use crate::domain::errand::{Errand, SessionId};
-use crate::domain::roadmap::{KindLabel, NodeId, Standing};
+use crate::domain::roadmap::{KindLabel, NodeId, Standing, TreeId};
 use crate::domain::step::{Held, SessionState, Step, Telling};
 use crate::errand_store::{ErrandStore, ErrandStoreError};
 use crate::roadmaps::{Roadmaps, RoadmapsError};
@@ -27,6 +26,8 @@ pub enum RunnerError {
     Errands(#[from] ErrandStoreError),
     #[error("{}: Claude Code ended before its session started. Its screen says:\n{screen}", node.as_str())]
     NotStarted { node: NodeId, screen: String },
+    #[error("the roadmap's legend has no kind with the agent's label")]
+    KindGone,
 }
 
 impl RunnerError {
@@ -43,7 +44,8 @@ impl RunnerError {
             )
             | RunnerError::Terminals(_)
             | RunnerError::Worktrees(_)
-            | RunnerError::Errands(_) => true,
+            | RunnerError::Errands(_)
+            | RunnerError::KindGone => true,
         }
     }
 }
@@ -55,8 +57,10 @@ pub struct Runner<R, T> {
     worktrees: Worktrees,
     errands: ErrandStore,
     claude: ClaudeCode,
+    tree: TreeId,
     kind: KindLabel,
     tellings: HashMap<NodeId, Telling>,
+    settled_rounds: HashMap<NodeId, u32>,
     has_looked: bool,
 }
 
@@ -67,6 +71,7 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
         worktrees: Worktrees,
         errands: ErrandStore,
         claude: ClaudeCode,
+        tree: TreeId,
         kind: KindLabel,
     ) -> Runner<R, T> {
         Runner {
@@ -75,8 +80,10 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
             worktrees,
             errands,
             claude,
+            tree,
             kind,
             tellings: HashMap::new(),
+            settled_rounds: HashMap::new(),
             has_looked: false,
         }
     }
@@ -124,13 +131,17 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
             Step::Open { node } => {
                 let brief = self.roadmaps.read_brief(&node).await?;
                 let errand = Errand::new(node, SessionId::random(), SystemTime::now());
-                self.open(&errand, Opening::New, &brief.first_message()).await.map(Some)
+                let message = match self.worktrees.open(errand.node()).await?.is_new {
+                    true => brief.first_message(),
+                    false => brief.takeover_message(),
+                };
+                self.open(&errand, Opening::New, &message).await.map(Some)
             }
             Step::Resume { errand } => {
                 self.nudge(&errand, Nudge::Unlocked, Telling::Told).await.map(Some)
             }
             Step::Reopen { errand } => {
-                let message = Nudge::Unlocked.message(errand.node());
+                let message = Nudge::Unlocked.message(&self.tree, errand.node());
                 self.open(&errand, Opening::Resumed, &message).await.map(Some)
             }
             Step::Remind { errand } => {
@@ -162,13 +173,30 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
         }
         let roadmap = self.roadmaps.read_roadmap().await?;
 
+        // Without it every held node would look handed over, and be let go.
+        if !roadmap.has_kind(&self.kind) {
+            return Err(RunnerError::KindGone);
+        }
+
         // A node that locked again is told anew once it unlocks.
-        self.tellings.retain(|node, _| roadmap.standing(node, &self.kind) == Standing::Workable);
+        for (errand, _) in &sessions {
+            let node = errand.node();
+            match roadmap.standing(node, &self.kind) {
+                Standing::Workable => {
+                    self.settled_rounds.remove(node);
+                }
+                Standing::Waiting | Standing::NotOurs => {
+                    self.tellings.remove(node);
+                    *self.settled_rounds.entry(node.clone()).or_default() += 1;
+                }
+            }
+        }
         let held: Vec<Held> = sessions
             .into_iter()
             .map(|(errand, session)| {
                 let telling = self.tellings.get(errand.node()).copied().unwrap_or(Telling::Untold);
-                Held::new(errand, session, telling)
+                let settled = self.settled_rounds.get(errand.node()).copied().unwrap_or_default();
+                Held::new(errand, session, telling, settled)
             })
             .collect();
 
@@ -181,8 +209,8 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
         opening: Opening,
         message: &str,
     ) -> Result<String, RunnerError> {
-        let folder: PathBuf = self.worktrees.open(errand.node()).await?;
-        let launch = self.claude.launch(errand, opening, message, &folder);
+        let worktree = self.worktrees.open(errand.node()).await?;
+        let launch = self.claude.launch(errand, opening, message, &worktree.folder);
 
         // On disk before its terminal opens, so a runner that is cut short finds the session again.
         self.errands.save(errand)?;
@@ -203,7 +231,7 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
         nudge: Nudge,
         telling: Telling,
     ) -> Result<String, RunnerError> {
-        self.terminals.type_in(errand.session(), &nudge.message(errand.node())).await?;
+        self.terminals.type_in(errand.session(), &nudge.message(&self.tree, errand.node())).await?;
         self.tellings.insert(errand.node().clone(), telling);
 
         let node = errand.node().as_str();
@@ -217,6 +245,7 @@ impl<R: Roadmaps, T: Terminals> Runner<R, T> {
         self.terminals.close(errand.session()).await?;
         let closed = self.worktrees.close(errand.node()).await;
         self.errands.remove(errand.node())?;
+        self.settled_rounds.remove(errand.node());
 
         let node = errand.node().as_str();
         match closed {

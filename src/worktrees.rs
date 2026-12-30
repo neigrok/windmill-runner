@@ -2,9 +2,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use thiserror::Error;
 use tokio::process::Command;
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::domain::roadmap::{NodeId, TreeId};
@@ -17,6 +19,17 @@ pub enum WorktreesError {
     Folder { folder: PathBuf, error: io::Error },
     #[error("git {command} failed: {reason}")]
     Failed { command: String, reason: String },
+    #[error("git {command} took longer than five minutes")]
+    TooSlow { command: String },
+    #[error("its commits are on no branch")]
+    Detached,
+}
+
+// A node's folder, and whether its branch already held work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    pub folder: PathBuf,
+    pub is_new: bool,
 }
 
 // What git knows of a node's folder. A broken worktree lost its folder, or its checkout was cut short.
@@ -37,6 +50,7 @@ pub struct Worktrees {
 impl Worktrees {
     const REMOTE: &'static str = "origin";
     const BASE: &'static str = "main";
+    const PATIENCE: Duration = Duration::from_secs(300);
 
     pub async fn new(
         repository: &Path,
@@ -61,11 +75,16 @@ impl Worktrees {
     }
 
     // The node's worktree as it was left, or a new one from a fresh origin/main.
-    pub async fn open(&self, node: &NodeId) -> Result<PathBuf, WorktreesError> {
+    pub async fn open(&self, node: &NodeId) -> Result<Worktree, WorktreesError> {
         let path = self.path(node);
         let shown_path = path.to_string_lossy();
         match self.checkout(&path).await? {
-            Checkout::Whole => return Ok(path),
+            Checkout::Whole => {
+                return Ok(Worktree {
+                    folder: path,
+                    is_new: false,
+                });
+            }
             Checkout::Broken => {
                 self.git(&["worktree", "remove", "--force", "--force", &shown_path]).await?;
             }
@@ -89,7 +108,10 @@ impl Worktrees {
         let existing_branch = self.git(&["branch", "--list", &branch]).await?;
         if !existing_branch.trim().is_empty() {
             self.git(&["worktree", "add", &shown_path, &branch]).await?;
-            return Ok(path);
+            return Ok(Worktree {
+                folder: path,
+                is_new: false,
+            });
         }
 
         self.git(&["fetch", Self::REMOTE, Self::BASE]).await?;
@@ -105,16 +127,34 @@ impl Worktrees {
         ];
         self.git(&new_branch).await?;
 
-        Ok(path)
+        Ok(Worktree {
+            folder: path,
+            is_new: true,
+        })
     }
 
-    // Removes the worktree and keeps its branch. Git refuses while it holds uncommitted work.
+    // Removes the worktree and its ignored files, and keeps its branch. Git refuses while other work is uncommitted.
     pub async fn close(&self, node: &NodeId) -> Result<(), WorktreesError> {
         let path = self.path(node);
         match self.checkout(&path).await? {
             Checkout::Unknown => {}
-            Checkout::Broken | Checkout::Whole => {
-                self.git(&["worktree", "remove", &path.to_string_lossy()]).await?;
+            Checkout::Broken => {
+                self.git(&[
+                    "worktree",
+                    "remove",
+                    "--force",
+                    "--force",
+                    &path.to_string_lossy(),
+                ])
+                .await?;
+            }
+            Checkout::Whole => {
+                let shown_path = path.to_string_lossy();
+                let head = self.git(&["-C", &shown_path, "branch", "--show-current"]).await?;
+                if head.trim().is_empty() {
+                    return Err(WorktreesError::Detached);
+                }
+                self.git(&["worktree", "remove", &shown_path]).await?;
             }
         }
 
@@ -142,17 +182,23 @@ impl Worktrees {
         Ok(Checkout::Whole)
     }
 
+    // In a process group of its own, so that stopping the runner does not cut git short halfway.
     async fn git(&self, arguments: &[&str]) -> Result<String, WorktreesError> {
-        let output = Command::new("git")
+        let git = Command::new("git")
             .arg("-C")
             .arg(&self.repository)
             .args(arguments)
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(WorktreesError::NotRun)?;
+            .process_group(0)
+            .output();
+        let Ok(output) = timeout(Self::PATIENCE, git).await else {
+            return Err(WorktreesError::TooSlow {
+                command: arguments.join(" "),
+            });
+        };
+
+        let output = output.map_err(WorktreesError::NotRun)?;
         if !output.status.success() {
             return Err(WorktreesError::Failed {
                 command: arguments.join(" "),
@@ -233,7 +279,7 @@ mod tests {
             &["commit", "--quiet", "--all", "--message", "Newer notes"],
         );
 
-        let path = repository.worktrees.open(&node).await.unwrap();
+        let path = repository.worktrees.open(&node).await.unwrap().folder;
         assert_eq!(
             fs::read_to_string(path.join("notes.txt")).unwrap(),
             "Newer notes"
@@ -250,7 +296,7 @@ mod tests {
     async fn a_deleted_and_a_half_made_worktree_are_made_again_with_their_commits() {
         let repository = Repository::new().await;
         let node = NodeId::new("big-task").unwrap();
-        let path = repository.worktrees.open(&node).await.unwrap();
+        let path = repository.worktrees.open(&node).await.unwrap().folder;
         fs::write(path.join("notes.txt"), "Committed notes").unwrap();
         repository.run(
             &path,
@@ -278,17 +324,46 @@ mod tests {
     async fn uncommitted_work_stays_and_is_there_when_the_node_is_opened_again() {
         let repository = Repository::new().await;
         let node = NodeId::new("big-task").unwrap();
-        let path = repository.worktrees.open(&node).await.unwrap();
+        let path = repository.worktrees.open(&node).await.unwrap().folder;
         fs::write(path.join("notes.txt"), "Uncommitted notes").unwrap();
 
         repository.worktrees.close(&node).await.unwrap_err();
-        let reopened_path = repository.worktrees.open(&node).await.unwrap();
+        let reopened = repository.worktrees.open(&node).await.unwrap();
 
-        assert_eq!(reopened_path, path);
+        assert_eq!(
+            reopened,
+            Worktree {
+                folder: path.clone(),
+                is_new: false
+            }
+        );
         assert_eq!(
             fs::read_to_string(path.join("notes.txt")).unwrap(),
             "Uncommitted notes"
         );
+    }
+
+    #[tokio::test]
+    async fn commits_on_no_branch_keep_their_worktree() {
+        let repository = Repository::new().await;
+        let node = NodeId::new("big-task").unwrap();
+        let path = repository.worktrees.open(&node).await.unwrap().folder;
+        repository.run(&path, &["switch", "--quiet", "--detach"]);
+        repository.run(
+            &path,
+            &[
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--message",
+                "Stray notes",
+            ],
+        );
+
+        let refused = repository.worktrees.close(&node).await.unwrap_err();
+
+        assert_eq!(refused.to_string(), "its commits are on no branch");
+        assert!(path.join("notes.txt").exists());
     }
 
     #[tokio::test]
