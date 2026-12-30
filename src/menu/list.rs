@@ -13,14 +13,26 @@ impl<T> Choice<T> {
         Choice {
             value,
             row: Row {
+                indent: 0,
                 label: label.to_owned(),
                 detail: String::new(),
+                aside: String::new(),
             },
         }
     }
 
+    pub fn with_indent(mut self, columns: usize) -> Choice<T> {
+        self.row.indent = columns;
+        self
+    }
+
     pub fn with_detail(mut self, detail: &str) -> Choice<T> {
         detail.clone_into(&mut self.row.detail);
+        self
+    }
+
+    pub fn with_aside(mut self, aside: &str) -> Choice<T> {
+        aside.clone_into(&mut self.row.aside);
         self
     }
 }
@@ -49,27 +61,11 @@ impl<T: Clone + PartialEq> List<T> {
         self
     }
 
-    pub fn find(&self, value: &T) -> Option<&Choice<T>> {
-        self.choices.iter().find(|choice| choice.value == *value)
+    pub fn marked(&self) -> Option<&T> {
+        self.choices.get(self.marked).map(|choice| &choice.value)
     }
 
-    // The choices that have the text anywhere in their label, in capitals or not.
-    pub fn narrowed(&self, text: &str) -> List<T> {
-        let wanted = text.trim().to_lowercase();
-        if wanted.is_empty() {
-            return self.clone();
-        }
-
-        let matching =
-            self.choices.iter().filter(|choice| choice.row.label.to_lowercase().contains(&wanted));
-        List::new(&self.title, matching.cloned().collect())
-    }
-
-    pub fn narrowed_to(&self, choice: Choice<T>) -> List<T> {
-        List::new(&self.title, vec![choice])
-    }
-
-    pub fn page_with(&self, search: SearchLine) -> Page {
+    pub fn page_with(&self, search: SearchLine, note: &str) -> Page {
         let rows = self.choices.iter().map(|choice| choice.row.clone()).collect();
 
         Page::new(
@@ -78,6 +74,7 @@ impl<T: Clone + PartialEq> List<T> {
                 rows,
                 marked: self.marked,
                 search,
+                note: note.to_owned(),
             },
         )
     }
@@ -87,7 +84,7 @@ impl<T: Clone + PartialEq> Question for List<T> {
     type Given = T;
 
     fn page(&self) -> Page {
-        self.page_with(SearchLine::Absent)
+        self.page_with(SearchLine::Absent, "")
     }
 
     // Past either end it goes on from the other one.
@@ -97,14 +94,11 @@ impl<T: Clone + PartialEq> Question for List<T> {
         match key {
             Key::Interrupt => return Some(Answer::Leave),
             Key::Escape => return Some(Answer::Back),
-            Key::Enter => {
-                let marked = self.choices.get(self.marked)?;
-                return Some(Answer::Given(marked.value.clone()));
-            }
+            Key::Enter => return self.marked().cloned().map(Answer::Given),
             Key::Up => self.marked = self.marked.checked_sub(1).unwrap_or(last),
             Key::Down if self.marked == last => self.marked = 0,
             Key::Down => self.marked += 1,
-            Key::Erase | Key::EraseLine | Key::Letter(_) => {}
+            Key::Left | Key::Right | Key::Erase | Key::EraseLine | Key::Letter(_) => {}
         }
 
         None

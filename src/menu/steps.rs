@@ -6,12 +6,13 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 use crate::agents::Agents;
+use crate::catalogue_reader::CatalogueReader;
 use crate::domain::roadmap::TreeId;
-use crate::menu::console::Console;
+use crate::menu::console::{Console, First};
 use crate::menu::line::Line;
 use crate::menu::list::{Choice, List};
 use crate::menu::question::Answer;
-use crate::menu::roadmap_list::RoadmapList;
+use crate::menu::roadmap_tree::{Picked, RoadmapTree};
 use crate::places::{Place, Places};
 use crate::roadmaps::{Roadmaps, RoadmapsError};
 use crate::session::Session;
@@ -49,6 +50,8 @@ pub struct Steps {
     places: Places,
     agents: Agents,
     folder: PathBuf,
+    // Kept from one time to the next, with the branches that the person opened.
+    roadmaps: RoadmapTree,
 }
 
 impl Steps {
@@ -60,6 +63,8 @@ impl Steps {
         agents: Agents,
         folder: PathBuf,
     ) -> Steps {
+        let chosen_before = places.find(&folder).map(|place| place.tree);
+
         Steps {
             console,
             sign_in,
@@ -67,6 +72,7 @@ impl Steps {
             places,
             agents,
             folder,
+            roadmaps: RoadmapTree::new(chosen_before),
         }
     }
 
@@ -180,12 +186,27 @@ impl Steps {
             Answer::Leave => return Ok(Step::Leave),
         };
 
-        let before = self.places.find(&self.folder).map(|place| place.tree);
-        let list = RoadmapList::new(roadmaps, before.as_ref());
-        match self.console.ask(list).await? {
-            Answer::Given(tree) => Ok(Step::Kind(tree)),
-            Answer::Back => Ok(Step::SignIn),
-            Answer::Leave => Ok(Step::Leave),
+        self.roadmaps.list(roadmaps);
+
+        let mut reader = CatalogueReader::new(self.windmill.clone());
+        loop {
+            while reader.has_room()
+                && let Some(tree) = self.roadmaps.claim()
+            {
+                reader.start(tree);
+            }
+
+            match self.console.ask_during(&mut self.roadmaps, reader.next()).await? {
+                First::Done((tree, inside)) => {
+                    self.roadmaps.fill(&tree, inside.map_err(|error| error.to_string()));
+                }
+                First::Answered(Answer::Given(Picked::Roadmap(tree))) => {
+                    return Ok(Step::Kind(tree));
+                }
+                First::Answered(Answer::Given(Picked::Reload)) => return Ok(Step::Roadmap),
+                First::Answered(Answer::Back) => return Ok(Step::SignIn),
+                First::Answered(Answer::Leave) => return Ok(Step::Leave),
+            }
         }
     }
 

@@ -4,18 +4,27 @@ use std::io::{self, Write};
 use std::pin::pin;
 use std::time::Duration;
 
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep_until};
 
-use crate::menu::page::{Body, Page};
-use crate::menu::question::{Answer, Question};
+use crate::menu::page::Page;
+use crate::menu::question::{Answer, Patience, Question};
 use crate::terminal::keys::{Key, KeyReader};
 use crate::terminal::tty::Input;
+
+// What came first while a question stood beside work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum First<A, T> {
+    Answered(Answer<A>),
+    Done(T),
+}
 
 // Shows the menu's pages and takes the person's answers. A terminal that is closed answers that they leave.
 pub struct Console<W: Write> {
     out: W,
     input: Input,
     reader: KeyReader,
+    // When an escape that nothing followed is known to be the key.
+    escape_due: Instant,
     pressed: VecDeque<Key>,
     has_page: bool,
 }
@@ -29,6 +38,7 @@ impl<W: Write> Console<W> {
             out,
             input,
             reader: KeyReader::default(),
+            escape_due: Instant::now(),
             pressed: VecDeque::new(),
             has_page: false,
         }
@@ -51,24 +61,35 @@ impl<W: Write> Console<W> {
         title: &str,
         work: impl Future<Output = T>,
     ) -> io::Result<Answer<T>> {
-        let page = Page::new(title, Body::Waiting);
+        let mut patience = Patience::new(title);
+
+        match self.ask_during(&mut patience, work).await? {
+            First::Done(done) => Ok(Answer::Given(done)),
+            First::Answered(Answer::Back) => Ok(Answer::Back),
+            First::Answered(Answer::Leave) => Ok(Answer::Leave),
+        }
+    }
+
+    // Asks until there is an answer, or the work beside it is done and may change the question.
+    pub async fn ask_during<Q: Question, T>(
+        &mut self,
+        question: &mut Q,
+        work: impl Future<Output = T>,
+    ) -> io::Result<First<Q::Given, T>> {
         let mut work = pin!(work);
 
         loop {
+            let page = question.page();
             tokio::select! {
-                done = &mut work => return Ok(Answer::Given(done)),
-                key = self.next_key(&page) => match key? {
-                    None | Some(Key::Interrupt) => return Ok(Answer::Leave),
-                    Some(Key::Escape) => return Ok(Answer::Back),
-                    Some(
-                        Key::Up
-                        | Key::Down
-                        | Key::Enter
-                        | Key::Erase
-                        | Key::EraseLine
-                        | Key::Letter(_),
-                    ) => {}
-                },
+                done = &mut work => return Ok(First::Done(done)),
+                key = self.next_key(&page) => {
+                    let Some(key) = key? else {
+                        return Ok(First::Answered(Answer::Leave));
+                    };
+                    if let Some(answer) = question.press(key) {
+                        return Ok(First::Answered(answer));
+                    }
+                }
             }
         }
     }
@@ -114,11 +135,14 @@ impl<W: Write> Console<W> {
 
             tokio::select! {
                 pressed = self.input.keys.recv() => match pressed {
-                    Some(pressed) => self.pressed.extend(self.reader.read(&pressed)),
+                    Some(pressed) => {
+                        self.pressed.extend(self.reader.read(&pressed));
+                        self.escape_due = Instant::now() + Self::ESCAPE_ALONE;
+                    }
                     None => return Ok(None),
                 },
                 Ok(()) = self.input.size.changed() => {}
-                () = sleep(Self::ESCAPE_ALONE), if self.reader.holds_escape() => {
+                () = sleep_until(self.escape_due), if self.reader.holds_escape() => {
                     self.reader.drop_escape();
                     self.pressed.push_back(Key::Escape);
                 }
@@ -138,6 +162,7 @@ impl<W: Write> Drop for Console<W> {
 mod tests {
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
     use tokio::sync::watch;
+    use tokio::time::sleep;
 
     use super::*;
     use crate::menu::list::{Choice, List};
@@ -199,6 +224,22 @@ mod tests {
         drop(keys);
         let closed = console.wait("Reading", std::future::pending::<()>()).await.unwrap();
         assert_eq!(closed, Answer::Leave);
+    }
+
+    #[tokio::test]
+    async fn an_escape_is_not_put_off_by_work_that_keeps_ending() {
+        let (keys, mut console) = console();
+        let mut list = list();
+        keys.send(b"\x1b".to_vec()).unwrap();
+
+        for _ in 0..10 {
+            let work = sleep(Duration::from_millis(20));
+            if let First::Answered(answer) = console.ask_during(&mut list, work).await.unwrap() {
+                assert_eq!(answer, Answer::Back);
+                return;
+            }
+        }
+        panic!("the escape was never read");
     }
 
     #[tokio::test]

@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use crate::credentials::Token;
 use crate::domain::brief::{Brief, Guide};
+use crate::domain::catalogue::{Folder, FolderId, RoadmapEntry};
 use crate::domain::roadmap::{KindLabel, Node, NodeId, NodeState, Roadmap, TreeId};
-use crate::roadmaps::{RoadmapEntry, Roadmaps, RoadmapsError};
+use crate::roadmaps::{Roadmaps, RoadmapsError};
 use crate::sign_in::{SignIn, SignInError};
 
 #[derive(Deserialize)]
@@ -54,6 +55,42 @@ struct TreeEntryIn {
     id: String,
     title: String,
     done: u64,
+    total: u64,
+    folder: Option<FolderIn>,
+}
+
+#[derive(Deserialize)]
+struct FolderIn {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnerPageIn {
+    nodes: Vec<OwnerIn>,
+    next_cursor: Option<String>,
+}
+
+// A node that owns a roadmap. Where Windmill has not looked into that one, it leaves out its title and counts.
+#[derive(Deserialize)]
+struct OwnerIn {
+    label: String,
+    opens: Option<OpensIn>,
+    subtree: SubtreeIn,
+}
+
+#[derive(Deserialize)]
+struct OpensIn {
+    title: String,
+}
+
+#[derive(Deserialize)]
+struct SubtreeIn {
+    id: String,
+    #[serde(default)]
+    done: u64,
+    #[serde(default)]
     total: u64,
 }
 
@@ -133,6 +170,7 @@ pub struct Windmill {
 impl Windmill {
     const LIST_TREES: &'static str = "roadmap_list_trees";
     const GET_TREE: &'static str = "roadmap_get_tree";
+    const FIND_NODES: &'static str = "roadmap_find_nodes";
     const GET_NODES: &'static str = "roadmap_get_nodes";
 
     pub fn new(http: reqwest::Client, endpoint: &str, sign_in: SignIn) -> Windmill {
@@ -232,10 +270,46 @@ impl Roadmaps for Windmill {
                 title: tree.title,
                 done: tree.done,
                 total: tree.total,
+                folder: tree.folder.map(|folder| Folder {
+                    id: FolderId::new(&folder.id),
+                    name: folder.name,
+                }),
             })
         });
 
         Ok(entries.collect())
+    }
+
+    async fn list_inside(&self, tree: &TreeId) -> Result<Vec<RoadmapEntry>, RoadmapsError> {
+        let mut entries = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        loop {
+            let mut arguments = json!({
+                "treeId": tree.as_str(),
+                "owns": true,
+                "fields": ["label", "opens", "subtree"],
+            });
+            if let Some(cursor) = &cursor {
+                arguments["cursor"] = json!(cursor);
+            }
+            let page: OwnerPageIn = self.call(Self::FIND_NODES, arguments).await?;
+
+            entries.extend(page.nodes.into_iter().filter_map(|owner| {
+                Some(RoadmapEntry {
+                    id: TreeId::new(&owner.subtree.id).ok()?,
+                    title: owner.opens.map_or(owner.label, |opens| opens.title),
+                    done: owner.subtree.done,
+                    total: owner.subtree.total,
+                    folder: None,
+                })
+            }));
+
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                return Ok(entries);
+            }
+        }
     }
 
     async fn read_roadmap(&self, tree: &TreeId) -> Result<Roadmap, RoadmapsError> {

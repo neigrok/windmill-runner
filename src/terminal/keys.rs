@@ -7,6 +7,8 @@ use crate::terminal::scanner::{Piece, Scanner};
 pub enum Key {
     Up,
     Down,
+    Left,
+    Right,
     Enter,
     Escape,
     Interrupt,
@@ -70,6 +72,8 @@ impl KeyReader {
             [Scanner::ESCAPE] => Some(Key::Escape),
             [Scanner::ESCAPE, b'[' | b'O', .., b'A'] => Some(Key::Up),
             [Scanner::ESCAPE, b'[' | b'O', .., b'B'] => Some(Key::Down),
+            [Scanner::ESCAPE, b'[' | b'O', .., b'C'] => Some(Key::Right),
+            [Scanner::ESCAPE, b'[' | b'O', .., b'D'] => Some(Key::Left),
             // Some terminals send a key as `CSI code u`, and one pressed with Ctrl as `CSI code;5 u`.
             [Scanner::ESCAPE, b'[', code @ .., b'u'] => {
                 let code = str::from_utf8(code).ok()?;
@@ -90,11 +94,14 @@ mod tests {
 
     #[test]
     fn arrows_and_letters_are_read_however_they_are_spelled_and_cut() {
-        let pressed = "\x1b[A\x1bOB\x1b[1;5AЖ\x7f\r\x1b[13u\x1b[99;5u\x1b[27u".as_bytes();
+        let pressed =
+            "\x1b[A\x1bOB\x1b[1;5A\x1b[C\x1bODЖ\x7f\r\x1b[13u\x1b[99;5u\x1b[27u".as_bytes();
         let expected = [
             Key::Up,
             Key::Down,
             Key::Up,
+            Key::Right,
+            Key::Left,
             Key::Letter('Ж'),
             Key::Erase,
             Key::Enter,

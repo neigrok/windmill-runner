@@ -23,7 +23,7 @@ struct Office {
     has_ended: bool,
     challenge: String,
     redirect: String,
-    calls: usize,
+    busy_with: Option<&'static str>,
 }
 
 type Shared = Arc<Mutex<Office>>;
@@ -48,7 +48,7 @@ struct Grant {
     refresh_token: Option<String>,
 }
 
-// Windmill as the runner sees it: a sign-in, and an endpoint whose third call finds it busy.
+// Windmill as the runner sees it: a sign-in, and an endpoint that answers calls.
 pub struct StandIn {
     pub endpoint: String,
     office: Shared,
@@ -120,6 +120,11 @@ impl StandIn {
         self.office.lock().unwrap().refuses_first = true;
     }
 
+    // The next call of the tool finds it busy.
+    pub fn refuse_next(&self, tool: &'static str) {
+        self.office.lock().unwrap().busy_with = Some(tool);
+    }
+
     pub fn end(&self) {
         self.office.lock().unwrap().has_ended = true;
     }
@@ -184,8 +189,7 @@ impl StandIn {
         if is_refused || headers.get("Authorization").is_none_or(|token| *token != expected) {
             return (StatusCode::UNAUTHORIZED, Json(json!({})));
         }
-        office.calls += 1;
-        if office.calls == 3 {
+        if office.busy_with.take_if(|tool| message["params"]["name"] == **tool).is_some() {
             return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
         }
 
@@ -201,8 +205,30 @@ impl StandIn {
             &params["arguments"]["cursor"],
         ) {
             ("roadmap_list_trees", _) => json!({"trees": [
-                {"id": "t_1", "title": "Synthetic roadmap", "done": 1, "total": 4, "url": "https://example.com"},
+                {
+                    "id": "t_1", "title": "Synthetic roadmap", "done": 1, "total": 4, "url": "https://example.com",
+                    "folder": {"id": "folder-1", "name": "Work"},
+                },
+                {"id": "t_3", "title": "Small roadmap", "done": 0, "total": 2, "url": "https://example.com"},
             ]}),
+            ("roadmap_find_nodes", cursor) => {
+                assert_eq!(params["arguments"]["owns"], true);
+                match (params["arguments"]["treeId"].as_str(), cursor) {
+                    // Windmill has not looked into the first one.
+                    (Some("t_1"), Value::Null) => {
+                        json!({"count": 2, "nextCursor": "page-2", "nodes": [
+                            {"id": "split-task", "label": "Split task", "subtree": {"id": "t_2"}},
+                        ]})
+                    }
+                    (Some("t_1"), _) => json!({"count": 2, "nodes": [{
+                        "id": "side-task",
+                        "label": "Side task",
+                        "opens": {"treeId": "t_00000000000000aa", "title": "Roadmap inside a node", "state": "open"},
+                        "subtree": {"id": "t_00000000000000aa", "done": 0, "total": 3, "state": "open"},
+                    }]}),
+                    _ => json!({"count": 0, "nodes": []}),
+                }
+            }
             ("roadmap_get_nodes", _) => json!({"missingNodeIds": [], "nodes": [
                 {"label": "Big task", "description": "Do the big task."},
             ]}),

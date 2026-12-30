@@ -3,6 +3,7 @@ use std::future::Future;
 use thiserror::Error;
 
 use crate::domain::brief::Brief;
+use crate::domain::catalogue::RoadmapEntry;
 use crate::domain::roadmap::{NodeId, Roadmap, TreeId};
 
 #[derive(Debug, Error)]
@@ -17,18 +18,15 @@ pub enum RoadmapsError {
     Unreadable { tool: &'static str, reason: String },
 }
 
-// One of the person's roadmaps, as the list of them shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RoadmapEntry {
-    pub id: TreeId,
-    pub title: String,
-    pub done: u64,
-    pub total: u64,
-}
-
 // Where the agent's work comes from.
 pub trait Roadmaps {
+    // Those at the top. One inside a node is listed with the roadmap that holds the node.
     fn list_roadmaps(&self) -> impl Future<Output = Result<Vec<RoadmapEntry>, RoadmapsError>>;
+
+    fn list_inside(
+        &self,
+        tree: &TreeId,
+    ) -> impl Future<Output = Result<Vec<RoadmapEntry>, RoadmapsError>> + Send;
 
     fn read_roadmap(&self, tree: &TreeId) -> impl Future<Output = Result<Roadmap, RoadmapsError>>;
 

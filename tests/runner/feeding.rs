@@ -12,9 +12,10 @@ use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 use windmill_runner::domain::agent::Agent;
 use windmill_runner::domain::brief::Brief;
+use windmill_runner::domain::catalogue::RoadmapEntry;
 use windmill_runner::domain::roadmap::{KindLabel, Node, NodeId, NodeState, Roadmap, TreeId};
 use windmill_runner::feeder::Feeder;
-use windmill_runner::roadmaps::{RoadmapEntry, Roadmaps, RoadmapsError};
+use windmill_runner::roadmaps::{Roadmaps, RoadmapsError};
 use windmill_runner::terminal::proxy::Proxy;
 use windmill_runner::terminal::screen::Size;
 use windmill_runner::terminal::tty::Input;
@@ -24,6 +25,10 @@ struct FolderRoadmap(PathBuf);
 
 impl Roadmaps for FolderRoadmap {
     async fn list_roadmaps(&self) -> Result<Vec<RoadmapEntry>, RoadmapsError> {
+        Ok(vec![])
+    }
+
+    async fn list_inside(&self, _tree: &TreeId) -> Result<Vec<RoadmapEntry>, RoadmapsError> {
         Ok(vec![])
     }
 
@@ -130,7 +135,9 @@ where
             person(shown.clone(), key_sender, size_sender),
         )
     };
-    let (ended, (), ()) = timeout(Duration::from_secs(40), all).await.unwrap();
+    let Ok((ended, (), ())) = timeout(Duration::from_secs(40), all).await else {
+        panic!("the agent did not end:\n{:?}", shown.text());
+    };
 
     (ended.unwrap(), shown.text())
 }
