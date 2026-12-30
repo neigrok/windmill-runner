@@ -29,15 +29,31 @@ pub struct Held {
     errand: Errand,
     session: SessionState,
     telling: Telling,
+    settled_rounds: u32,
 }
 
 impl Held {
-    pub fn new(errand: Errand, session: SessionState, telling: Telling) -> Held {
+    // Twenty rounds are ten minutes, which is long enough for a session's last words.
+    const LAST_WORDS: u32 = 20;
+
+    // `settled_rounds` counts the rounds since the node could last be worked.
+    pub fn new(
+        errand: Errand,
+        session: SessionState,
+        telling: Telling,
+        settled_rounds: u32,
+    ) -> Held {
         Held {
             errand,
             session,
             telling,
+            settled_rounds,
         }
+    }
+
+    // A server it left running keeps a session `working` for good.
+    fn is_busy(&self) -> bool {
+        self.session == SessionState::Working && self.settled_rounds < Self::LAST_WORDS
     }
 
     // What to do for a node that can be worked, by how its session is.
@@ -118,7 +134,7 @@ impl Step {
     // `held` is in the order the nodes were taken.
     pub fn decide(roadmap: &Roadmap, kind: &KindLabel, held: &[Held]) -> Step {
         // One session at a time, and one that has completed its node may still be writing.
-        if held.iter().any(|held| held.session == SessionState::Working) {
+        if held.iter().any(Held::is_busy) {
             return Step::Wait;
         }
 
@@ -178,23 +194,26 @@ mod tests {
 
     // The step for one held node that can be worked.
     fn step(session: SessionState, telling: Telling) -> Step {
-        let roadmap = Roadmap::new(vec![node("big-task", NodeState::Available)]);
+        let roadmap = Roadmap::new(vec![], vec![node("big-task", NodeState::Available)]);
 
         Step::decide(
             &roadmap,
             &developer(),
-            &[Held::new(errand("big-task"), session, telling)],
+            &[Held::new(errand("big-task"), session, telling, 0)],
         )
     }
 
     #[test]
     fn waits_while_any_session_works_even_one_whose_node_is_complete() {
-        let roadmap = Roadmap::new(vec![
-            node("done-task", NodeState::Complete),
-            node("new-task", NodeState::Available),
-        ]);
+        let roadmap = Roadmap::new(
+            vec![],
+            vec![
+                node("done-task", NodeState::Complete),
+                node("new-task", NodeState::Available),
+            ],
+        );
         let writing_its_last_words =
-            Held::new(errand("done-task"), SessionState::Working, Telling::Told);
+            Held::new(errand("done-task"), SessionState::Working, Telling::Told, 0);
 
         let next = Step::decide(&roadmap, &developer(), &[writing_its_last_words]);
 
@@ -202,12 +221,51 @@ mod tests {
     }
 
     #[test]
+    fn stops_waiting_for_a_session_that_goes_on_long_after_its_node_is_settled() {
+        let roadmap = Roadmap::new(
+            vec![],
+            vec![
+                node("done-task", NodeState::Complete),
+                node("task-with-question", NodeState::Locked),
+                node("new-task", NodeState::Available),
+            ],
+        );
+        let working = |id: &str, settled_rounds: u32| {
+            Held::new(
+                errand(id),
+                SessionState::Working,
+                Telling::Told,
+                settled_rounds,
+            )
+        };
+        let decide = |held: Held| Step::decide(&roadmap, &developer(), &[held]);
+
+        assert_eq!(decide(working("done-task", 19)), Step::Wait);
+        assert_eq!(
+            decide(working("done-task", 20)),
+            Step::LetGo {
+                errand: errand("done-task")
+            }
+        );
+        assert_eq!(decide(working("task-with-question", 19)), Step::Wait);
+        assert_eq!(
+            decide(working("task-with-question", 20)),
+            Step::Open {
+                node: NodeId::new("new-task").unwrap()
+            }
+        );
+    }
+
+    #[test]
     fn lets_go_of_a_node_that_is_no_longer_ours_before_it_opens_a_new_one() {
-        let roadmap = Roadmap::new(vec![
-            node("done-task", NodeState::Complete),
-            node("new-task", NodeState::Available),
-        ]);
-        let done = Held::new(errand("done-task"), SessionState::Idle, Telling::Told);
+        let roadmap = Roadmap::new(
+            vec![],
+            vec![
+                node("done-task", NodeState::Complete),
+                node("new-task", NodeState::Available),
+            ],
+        );
+        let done = Held::new(errand("done-task"), SessionState::Idle, Telling::Told, 0);
 
         let next = Step::decide(&roadmap, &developer(), &[done]);
 
@@ -221,14 +279,18 @@ mod tests {
 
     #[test]
     fn opens_a_new_node_while_a_held_one_waits_for_its_answer() {
-        let roadmap = Roadmap::new(vec![
-            node("task-with-question", NodeState::Locked),
-            node("new-task", NodeState::Available),
-        ]);
+        let roadmap = Roadmap::new(
+            vec![],
+            vec![
+                node("task-with-question", NodeState::Locked),
+                node("new-task", NodeState::Available),
+            ],
+        );
         let waiting = Held::new(
             errand("task-with-question"),
             SessionState::Idle,
             Telling::Told,
+            0,
         );
 
         let next = Step::decide(&roadmap, &developer(), &[waiting]);
@@ -243,11 +305,12 @@ mod tests {
 
     #[test]
     fn waits_when_no_node_can_be_worked() {
-        let roadmap = Roadmap::new(vec![node("task-with-question", NodeState::Locked)]);
+        let roadmap = Roadmap::new(vec![], vec![node("task-with-question", NodeState::Locked)]);
         let waiting = Held::new(
             errand("task-with-question"),
             SessionState::Closed,
             Telling::Untold,
+            0,
         );
 
         let next = Step::decide(&roadmap, &developer(), &[waiting]);

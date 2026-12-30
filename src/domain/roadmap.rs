@@ -124,12 +124,17 @@ pub enum Standing {
 // The nodes of one roadmap, in the order its author gave them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roadmap {
+    kinds: Vec<KindLabel>,
     nodes: Vec<Node>,
 }
 
 impl Roadmap {
-    pub fn new(nodes: Vec<Node>) -> Roadmap {
-        Roadmap { nodes }
+    pub fn new(kinds: Vec<KindLabel>, nodes: Vec<Node>) -> Roadmap {
+        Roadmap { kinds, nodes }
+    }
+
+    pub fn has_kind(&self, kind: &KindLabel) -> bool {
+        self.kinds.contains(kind)
     }
 
     pub fn standing(&self, id: &NodeId, kind: &KindLabel) -> Standing {
@@ -172,15 +177,18 @@ mod tests {
             NodeState::Available,
             true,
         );
-        let roadmap = Roadmap::new(vec![
-            node("done-task", "Developer", NodeState::Complete),
-            node("locked-task", "Developer", NodeState::Locked),
-            node("owner-task", "Owner", NodeState::Available),
-            node("task-without-kind", " ", NodeState::Available),
-            split_task,
-            node("big-task", " DEVELOPER ", NodeState::Available),
-            node("small-task", "Developer", NodeState::Available),
-        ]);
+        let roadmap = Roadmap::new(
+            vec![],
+            vec![
+                node("done-task", "Developer", NodeState::Complete),
+                node("locked-task", "Developer", NodeState::Locked),
+                node("owner-task", "Owner", NodeState::Available),
+                node("task-without-kind", " ", NodeState::Available),
+                split_task,
+                node("big-task", " DEVELOPER ", NodeState::Available),
+                node("small-task", "Developer", NodeState::Available),
+            ],
+        );
 
         let next = roadmap.next_node(&developer, &[]);
 
@@ -190,12 +198,15 @@ mod tests {
     #[test]
     fn a_held_node_that_can_be_worked_again_comes_first_in_the_order_it_was_taken() {
         let developer = KindLabel::new("Developer").unwrap();
-        let roadmap = Roadmap::new(vec![
-            node("new-task", "Developer", NodeState::Available),
-            node("taken-third", "Developer", NodeState::Available),
-            node("taken-second", "Developer", NodeState::Available),
-            node("taken-first", "Developer", NodeState::Locked),
-        ]);
+        let roadmap = Roadmap::new(
+            vec![],
+            vec![
+                node("new-task", "Developer", NodeState::Available),
+                node("taken-third", "Developer", NodeState::Available),
+                node("taken-second", "Developer", NodeState::Available),
+                node("taken-first", "Developer", NodeState::Locked),
+            ],
+        );
 
         let taken_first = NodeId::new("taken-first").unwrap();
         let taken_second = NodeId::new("taken-second").unwrap();
@@ -214,13 +225,16 @@ mod tests {
             NodeState::Locked,
             true,
         );
-        let roadmap = Roadmap::new(vec![
-            node("big-task", "Developer", NodeState::Available),
-            node("task-with-question", "Developer", NodeState::Locked),
-            node("done-task", "Developer", NodeState::Complete),
-            node("handed-over-task", "Designer", NodeState::Available),
-            split_task,
-        ]);
+        let roadmap = Roadmap::new(
+            vec![],
+            vec![
+                node("big-task", "Developer", NodeState::Available),
+                node("task-with-question", "Developer", NodeState::Locked),
+                node("done-task", "Developer", NodeState::Complete),
+                node("handed-over-task", "Designer", NodeState::Available),
+                split_task,
+            ],
+        );
 
         let held = [
             "big-task",
