@@ -92,9 +92,18 @@ async fn arrows_and_enter_lead_from_signing_in_to_a_running_agent_and_back() {
     let url = fs::read_to_string(path("browser.url")).unwrap();
     reqwest::get(url).await.unwrap();
 
-    person.see("❯ Synthetic roadmap  1 of 4 done").await;
+    person.see("❯ ▸ Work  folder of 1").await;
+    person.press(b"\x1b[C\x1b[B").await;
+    // Everything is read by then: the line of keys says nothing of what is missing.
+    person.see("❯   ▸ Synthetic roadmap  1 of 4 done").await;
+    person.see("\n/ search").await;
+    windmill.refuse_next("roadmap_find_nodes");
+    person.press(b"r").await;
+    person.see("✗ 1 not read · / search").await;
+    person.press(b"r").await;
+    person.see("\n/ search").await;
+    windmill.refuse_next("roadmap_get_tree");
     person.press(b"\r").await;
-    // The stand-in is busy at its third call.
     person.see("❯ Try again").await;
     person.press(b"\r").await;
     person.see("❯ owner  1 ready").await;
@@ -137,11 +146,12 @@ async fn arrows_and_enter_lead_from_signing_in_to_a_running_agent_and_back() {
     person.see("❯ claude").await;
     person.press(b"\x1b[B\x1b[B\r").await;
 
-    person.see("❯ Synthetic roadmap  1 of 4 done").await;
+    // It opens at the roadmap chosen last, inside its folder.
+    person.see("❯   ▸ Synthetic roadmap  1 of 4 done").await;
     person.press(b"/trip").await;
     person.see("Nothing matches").await;
-    person.press(b"\x15https://example.com/#/app/t_00000000000000aa").await;
-    person.see("❯ Open t_00000000000000aa").await;
+    person.press(b"\x15INSIDE").await;
+    person.see("❯ Roadmap inside a node  0 of 3 done · in Synthetic roadmap, in Work").await;
     person.press(b"\r").await;
     person.see("Choose your agent's kind of node in Roadmap inside a node").await;
     person.press(b"\r").await;

@@ -5,8 +5,12 @@ use crate::terminal::screen::{Size, cut};
 // One thing to choose, and what is worth knowing of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
+    // The columns that it stands to the right.
+    pub indent: usize,
     pub label: String,
     pub detail: String,
+    // More of it, for a window that has the room.
+    pub aside: String,
 }
 
 // Whether the rows can be searched, and the search that is open now.
@@ -26,6 +30,8 @@ pub enum Body {
         rows: Vec<Row>,
         marked: usize,
         search: SearchLine,
+        // What is worth knowing of the rows as a whole.
+        note: String,
     },
     Typed(String),
 }
@@ -41,6 +47,8 @@ impl Page {
     const MARK: &'static str = "❯ ";
     const NO_MARK: &'static str = "  ";
     const SEARCH_MARK: &'static str = "/";
+    // Less than this of an aside says nothing.
+    const LEAST_ASIDE: usize = 10;
 
     pub fn new(title: &str, body: Body) -> Page {
         Page {
@@ -77,9 +85,13 @@ impl Page {
             Body::Rows {
                 rows,
                 search: SearchLine::Open { .. },
+                note,
                 ..
             } if rows.is_empty() => {
-                let nothing = cut("  Nothing matches", columns);
+                let nothing = match note.is_empty() {
+                    true => cut("  Nothing matches", columns),
+                    false => cut("  Nothing matches so far", columns),
+                };
                 (String::new(), vec![format!("\x1b[2m{nothing}\x1b[0m")])
             }
             Body::Rows { rows, marked, .. } => {
@@ -102,7 +114,7 @@ impl Page {
         }
         lines.extend(body);
         if lines.len() < height {
-            lines.push(format!("\x1b[2m{}\x1b[0m", cut(self.keys(), columns)));
+            lines.push(format!("\x1b[2m{}\x1b[0m", cut(&self.keys(), columns)));
         }
         lines
     }
@@ -120,36 +132,59 @@ impl Page {
         }
     }
 
-    fn keys(&self) -> &'static str {
-        match &self.body {
-            Body::Waiting => "Esc back · Ctrl-C leave",
-            Body::Rows { search, .. } => match search {
-                SearchLine::Absent => "↑↓ move · Enter choose · Esc back · Ctrl-C leave",
-                SearchLine::Offered => {
-                    "/ search · ↑↓ move · Enter choose · Esc back · Ctrl-C leave"
-                }
-                SearchLine::Open { .. } => "↑↓ move · Enter choose · Esc whole list · Ctrl-C leave",
-            },
-            Body::Typed(_) => "Enter go on · Esc back · Ctrl-C leave",
+    // The note comes before the keys, so that a narrow window keeps it.
+    fn keys(&self) -> String {
+        let (note, keys) = match &self.body {
+            Body::Waiting => ("", "Esc back · Ctrl-C leave"),
+            Body::Typed(_) => ("", "Enter go on · Esc back · Ctrl-C leave"),
+            Body::Rows { search, note, .. } => {
+                let keys = match search {
+                    SearchLine::Absent => "↑↓ move · Enter choose · Esc back · Ctrl-C leave",
+                    SearchLine::Offered => {
+                        "/ search · ↑↓ move · ←→ open · Enter choose · r reload · Esc back · Ctrl-C leave"
+                    }
+                    SearchLine::Open { .. } => {
+                        "↑↓ move · Enter choose · Esc whole list · Ctrl-C leave"
+                    }
+                };
+                (note.as_str(), keys)
+            }
+        };
+
+        match note.is_empty() {
+            true => keys.to_owned(),
+            false => format!("{note} · {keys}"),
         }
     }
 
-    // A long label makes room for the detail, down to a third of the line.
+    // A long label makes room for the detail, down to a third of the line, and for the aside, down to half of it.
     fn row_line(row: &Row, is_marked: bool, columns: usize) -> String {
         let room = columns.saturating_sub(Self::MARK.width());
-        let beside = match row.detail.is_empty() {
+        let indent = " ".repeat(row.indent.min(room / 4));
+        let room = room - indent.len();
+
+        let detail = match row.detail.is_empty() {
             true => String::new(),
             false => format!("  {}", row.detail),
         };
-        let label = cut(
-            &row.label,
-            room.saturating_sub(beside.width()).max(room / 3),
-        );
-        let beside = cut(&beside, room.saturating_sub(label.width()));
+        let beside_detail = room.saturating_sub(detail.width());
+        let aside_room = beside_detail.saturating_sub(row.label.width().min(room / 2));
+        let aside = match row.aside.is_empty() || aside_room < Self::LEAST_ASIDE {
+            true => String::new(),
+            false => cut(&format!(" · {}", row.aside), aside_room),
+        };
+
+        let label_room = beside_detail.saturating_sub(aside.width()).max(room / 3);
+        let label = cut(&row.label, label_room);
+        let detail = cut(&detail, room.saturating_sub(label.width()));
+        let beside = format!("{detail}{aside}");
 
         match is_marked {
-            true => format!("\x1b[1;36m{}{label}\x1b[0;2m{beside}\x1b[0m", Self::MARK),
-            false => format!("{}{label}\x1b[2m{beside}\x1b[0m", Self::NO_MARK),
+            true => format!(
+                "\x1b[1;36m{}{indent}{label}\x1b[0;2m{beside}\x1b[0m",
+                Self::MARK
+            ),
+            false => format!("{}{indent}{label}\x1b[2m{beside}\x1b[0m", Self::NO_MARK),
         }
     }
 
@@ -195,8 +230,10 @@ mod tests {
             ("Roadmap without a detail", ""),
         ];
         let rows = rows.map(|(label, detail)| Row {
+            indent: 0,
             label: label.to_owned(),
             detail: detail.to_owned(),
+            aside: String::new(),
         });
 
         Page::new(
@@ -205,6 +242,7 @@ mod tests {
                 rows: rows.to_vec(),
                 marked,
                 search,
+                note: String::new(),
             },
         )
     }

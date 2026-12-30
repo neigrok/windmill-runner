@@ -2,8 +2,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use windmill_runner::domain::brief::{Brief, Guide};
+use windmill_runner::domain::catalogue::{Folder, FolderId, RoadmapEntry};
 use windmill_runner::domain::roadmap::{KindLabel, Node, NodeId, NodeState, Roadmap, TreeId};
-use windmill_runner::roadmaps::{RoadmapEntry, Roadmaps, RoadmapsError};
+use windmill_runner::roadmaps::{Roadmaps, RoadmapsError};
 use windmill_runner::sign_in::SignIn;
 use windmill_runner::windmill::Windmill;
 
@@ -26,7 +27,8 @@ fn tree() -> TreeId {
 #[tokio::test]
 async fn a_roadmap_is_read_to_its_last_page_and_again_after_a_refused_call() {
     let folder = tempfile::tempdir().unwrap();
-    let windmill = windmill(&StandIn::new().await, folder.path()).await;
+    let stand_in = StandIn::new().await;
+    let windmill = windmill(&stand_in, folder.path()).await;
     let node = |id: &str, kind: &str, state: NodeState, behind: &[&str], opens_roadmap: bool| {
         let id = NodeId::new(id).unwrap();
         let prerequisites = behind.iter().map(|id| NodeId::new(id).unwrap()).collect();
@@ -56,6 +58,7 @@ async fn a_roadmap_is_read_to_its_last_page_and_again_after_a_refused_call() {
     );
 
     assert_eq!(windmill.read_roadmap(&tree()).await.unwrap(), expected);
+    stand_in.refuse_next("roadmap_get_tree");
     assert_eq!(
         windmill.read_roadmap(&tree()).await.unwrap_err().to_string(),
         "Windmill refused roadmap_get_tree: it answered 503 Service Unavailable"
@@ -64,17 +67,36 @@ async fn a_roadmap_is_read_to_its_last_page_and_again_after_a_refused_call() {
 }
 
 #[tokio::test]
-async fn the_persons_roadmaps_are_listed() {
+async fn the_persons_roadmaps_are_listed_with_their_folders_and_those_inside_them() {
     let folder = tempfile::tempdir().unwrap();
     let windmill = windmill(&StandIn::new().await, folder.path()).await;
+    let entry =
+        |id: &str, title: &str, done: u64, total: u64, folder: Option<Folder>| RoadmapEntry {
+            id: TreeId::new(id).unwrap(),
+            title: title.to_owned(),
+            done,
+            total,
+            folder,
+        };
 
-    let expected = RoadmapEntry {
-        id: tree(),
-        title: "Synthetic roadmap".to_owned(),
-        done: 1,
-        total: 4,
+    let work = Folder {
+        id: FolderId::new("folder-1"),
+        name: "Work".to_owned(),
     };
-    assert_eq!(windmill.list_roadmaps().await.unwrap(), [expected]);
+    assert_eq!(
+        windmill.list_roadmaps().await.unwrap(),
+        [
+            entry("t_1", "Synthetic roadmap", 1, 4, Some(work)),
+            entry("t_3", "Small roadmap", 0, 2, None),
+        ]
+    );
+    assert_eq!(
+        windmill.list_inside(&tree()).await.unwrap(),
+        [
+            entry("t_2", "Split task", 2, 5, None),
+            entry("t_00000000000000aa", "Roadmap inside a node", 0, 3, None),
+        ]
+    );
 }
 
 #[tokio::test]

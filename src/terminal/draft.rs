@@ -19,7 +19,7 @@ impl Draft {
                 Key::Enter | Key::Interrupt | Key::EraseLine => self.letters = 0,
                 Key::Erase => self.letters = self.letters.saturating_sub(1),
                 Key::Letter(_) => self.letters += 1,
-                Key::Up | Key::Down | Key::Escape => {}
+                Key::Up | Key::Down | Key::Left | Key::Right | Key::Escape => {}
             }
         }
     }

@@ -39,9 +39,8 @@ Go to your project's folder, in a plain terminal or in one of [herdr](https://he
 `windmill-runner`. It opens a menu at the step that is next:
 
 1. **Sign in** to Windmill, in the browser.
-2. **Choose a roadmap.** The list shows how many nodes of each are done. `/` searches it: type any part of a title, in
-   capitals or not. The list leaves out a roadmap inside a node. To open such a one, paste its id or its address into the
-   search.
+2. **Choose a roadmap** in a tree of your folders, the roadmaps in them, and the roadmaps inside their nodes. `/`
+   searches all of them, closed branches too: type any part of a title, in capitals or not, or paste an id or an address.
 3. **Choose the kind of node** for your agent. The list shows how many of each are ready.
 4. **Start the agent**: `claude` or `opencode`, whichever is installed, or another command with its arguments, such as
    `claude --model opus`.
@@ -57,14 +56,34 @@ Start your agent on developer nodes of My roadmap
 ↑↓ move · Enter choose · Esc back · Ctrl-C leave
 ```
 
+The tree of roadmaps shows how many nodes of each are done:
+
+```
+Choose a roadmap
+  ▾ Work  folder of 2
+    ▾ My roadmap  18 of 41 done
+❯       The import  3 of 9 done
+    ▸ Another roadmap  46 of 52 done
+    Learn to sail  6 of 17 done
+/ search · ↑↓ move · ←→ open · Enter choose · r reload · Esc back · Ctrl-C leave
+```
+
+| Sign | |
+|---|---|
+| `▸` `▾` | a branch, closed and open |
+| `…` | it is not known yet whether there are roadmaps inside. The top of the tree shows at once, and the rest is read a few at a time. The last line says how many are left, because a search can miss those |
+| `✗` | what is inside could not be read, and why. The others are not affected. `r` tries again |
+
 The sign-in is remembered, and so are the roadmap, the kind and the agent for each folder. The next time the menu opens
-at the last step with the agent used last marked, so Enter starts it.
+at the last step with the agent used last marked, so Enter starts it. The tree opens at the roadmap chosen last.
 
 | Key | |
 |---|---|
 | `↑` `↓` | move. A list longer than the window scrolls |
-| Enter | choose |
-| `/` | search the roadmaps. Esc closes the search and shows the whole list again |
+| `→` `←` | open a branch of the tree, and close it. `←` on a closed one goes to the branch above |
+| Enter | choose. On a folder, open or close it |
+| `/` | search the roadmaps. Esc closes the search and shows the whole tree again |
+| `r` | read the roadmaps again |
 | Esc | one step back. From the sign-in, which is the first step, it leaves |
 | Ctrl-C | leave |
 

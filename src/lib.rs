@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod catalogue_reader;
 pub mod credentials;
 pub mod domain;
 pub mod feeder;
