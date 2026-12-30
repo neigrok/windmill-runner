@@ -15,7 +15,9 @@ pub enum Key {
     Erase,
     EraseLine,
     Letter(char),
-    // One that means nothing to the runner, but a person is there.
+    // Tab, or a letter with Ctrl. An agent can complete a text with it, or bring back an old one.
+    Control,
+    // Page Up and the like. It only shows that a person is there.
     Other,
 }
 
@@ -27,7 +29,7 @@ impl Key {
             '\x03' => Key::Interrupt,
             '\x15' => Key::EraseLine,
             '\x08' | '\x7f' => Key::Erase,
-            control if control.is_control() => Key::Other,
+            control if control.is_control() => Key::Control,
             letter => Key::Letter(letter),
         }
     }
@@ -38,9 +40,13 @@ pub struct KeyReader {
     scanner: Scanner,
     // The first bytes of a character that has not come whole yet.
     partial: Vec<u8>,
+    is_pasting: bool,
 }
 
 impl KeyReader {
+    const PASTE_STARTS: &'static [u8] = b"\x1b[200~";
+    const PASTE_ENDS: &'static [u8] = b"\x1b[201~";
+
     // An escape alone may be the key, or a sequence that was cut. Only time tells them apart.
     pub fn holds_escape(&self) -> bool {
         self.scanner.holds_escape()
@@ -58,11 +64,24 @@ impl KeyReader {
                     self.partial.extend(text);
                     let bytes = mem::take(&mut self.partial);
                     for chunk in bytes.utf8_chunks() {
-                        keys.extend(chunk.valid().chars().map(Key::new));
+                        // A line end inside a paste sends nothing.
+                        let read = |character: char| match self.is_pasting {
+                            true if character.is_control() => Key::Letter(' '),
+                            true => Key::Letter(character),
+                            false => Key::new(character),
+                        };
+                        keys.extend(chunk.valid().chars().map(read));
                         self.partial = chunk.invalid().to_vec();
                     }
                 }
-                Piece::Sequence(sequence) => keys.extend(Self::read_sequence(&sequence)),
+                Piece::Sequence(sequence) => {
+                    self.is_pasting = match sequence.as_slice() {
+                        Self::PASTE_STARTS => true,
+                        Self::PASTE_ENDS => false,
+                        _ => self.is_pasting,
+                    };
+                    keys.extend(Self::read_sequence(&sequence));
+                }
             }
         }
 
@@ -135,8 +154,8 @@ mod tests {
     fn every_key_shows_a_person_and_what_the_terminal_says_of_itself_does_not() {
         let read = |pressed: &str| KeyReader::default().read(pressed.as_bytes());
 
-        let keys = "\t\x0f\x1b[5~\x1bOP\x1b[Z\x1bb\x1b[13;2u";
-        assert_eq!(read(keys), [Key::Other; 7]);
+        assert_eq!(read("\t\x12\x1b[9u\x1b[114;5u"), [Key::Control; 4]);
+        assert_eq!(read("\x1b[5~\x1bOP\x1b[Z\x1bb\x1b[13;2u"), [Key::Other; 5]);
 
         let mouse_and_focus = "\x1b[<35;10;5M\x1b[<0;10;5m\x1b[I\x1b[O";
         let answers = "\x1b[?62;22c\x1b[12;40R\x1b[?1u\x1b]11;rgb:0/0/0\x1b\\\x1b[6;20;10t";

@@ -49,6 +49,7 @@ impl Search {
             | Key::Enter
             | Key::Escape
             | Key::Interrupt
+            | Key::Control
             | Key::Other => {}
         }
     }
@@ -274,7 +275,7 @@ impl Question for RoadmapTree {
             (Self::RELOAD, None) => return Some(Answer::Given(Picked::Reload)),
             (Key::Letter(_) | Key::Erase | Key::EraseLine, None) => {}
 
-            (Key::Left | Key::Right, Some(_)) | (Key::Other, _) => {}
+            (Key::Left | Key::Right, Some(_)) | (Key::Control | Key::Other, _) => {}
             (Key::Letter(_) | Key::Erase | Key::EraseLine, Some(search)) => {
                 search.type_in(key);
                 self.marked = match search.text.trim().is_empty() {

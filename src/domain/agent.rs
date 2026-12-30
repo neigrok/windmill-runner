@@ -59,7 +59,7 @@ pub struct Agent {
     remind_after: Duration,
     // Since when it has changed its state no more, and no person has pressed a key.
     alone_since: Option<Instant>,
-    has_unsent_text: bool,
+    may_have_unsent_text: bool,
     is_reminded: bool,
 }
 
@@ -72,7 +72,7 @@ impl Agent {
             forgotten: Vec::new(),
             remind_after,
             alone_since: None,
-            has_unsent_text: false,
+            may_have_unsent_text: false,
             is_reminded: false,
         }
     }
@@ -102,8 +102,8 @@ impl Agent {
     }
 
     // A person pressed a key, and may have left text that they did not send.
-    pub fn attend(&mut self, has_unsent_text: bool, now: Instant) {
-        self.has_unsent_text = has_unsent_text;
+    pub fn attend(&mut self, may_have_unsent_text: bool, now: Instant) {
+        self.may_have_unsent_text = may_have_unsent_text;
         self.alone_since = Some(now);
     }
 
@@ -114,7 +114,7 @@ impl Agent {
 
         self.state == AgentState::Ready
             && is_left_alone
-            && !self.has_unsent_text
+            && !self.may_have_unsent_text
             && !self.is_reminded
     }
 

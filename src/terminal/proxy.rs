@@ -156,9 +156,9 @@ impl<W: Write> Proxy<W> {
                         wake_at = Some(Instant::now() + Self::SUSPENDED);
                     }
                     if self.draft.note(&pressed) {
-                        let has_unsent_text = !self.draft.is_empty();
+                        let may_hold_text = self.draft.may_hold_text();
                         self.agent.send_if_modified(|agent| {
-                            agent.attend(has_unsent_text, time::Instant::now());
+                            agent.attend(may_hold_text, time::Instant::now());
                             // The feeder sees it at its next look, and need not look for it.
                             false
                         });

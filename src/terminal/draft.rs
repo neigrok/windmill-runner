@@ -5,11 +5,17 @@ use crate::terminal::keys::{Key, KeyReader};
 pub struct Draft {
     keys: KeyReader,
     letters: usize,
+    // A key was pressed that brings back an old text or completes one. Only the agent knows whether it did.
+    may_be_recalled: bool,
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
         self.letters == 0
+    }
+
+    pub fn may_hold_text(&self) -> bool {
+        self.letters > 0 || self.may_be_recalled
     }
 
     // Answers whether a person pressed it, and not the terminal spoke of itself.
@@ -20,10 +26,14 @@ impl Draft {
         for key in keys {
             match key {
                 // Return sends it; Ctrl-C and Ctrl-U throw it away.
-                Key::Enter | Key::Interrupt | Key::EraseLine => self.letters = 0,
+                Key::Enter | Key::Interrupt | Key::EraseLine => {
+                    self.letters = 0;
+                    self.may_be_recalled = false;
+                }
                 Key::Erase => self.letters = self.letters.saturating_sub(1),
                 Key::Letter(_) => self.letters += 1,
-                Key::Up | Key::Down | Key::Left | Key::Right | Key::Escape | Key::Other => {}
+                Key::Up | Key::Down | Key::Control => self.may_be_recalled = true,
+                Key::Left | Key::Right | Key::Escape | Key::Other => {}
             }
         }
         is_pressed
@@ -43,13 +53,30 @@ mod tests {
         };
 
         assert!(!is_empty_after(b"fix it"));
-        assert!(!is_empty_after(b"\x1b[200~pasted\x1b[201~"));
+        assert!(!is_empty_after(b"\x1b[200~pasted\r\n\x1b[201~"));
+        assert!(is_empty_after(b"\x1b[200~pasted\r\n\x1b[201~\r"));
         assert!(is_empty_after(b"fix it\r"));
         assert!(is_empty_after(b"fix it\x03"));
         assert!(is_empty_after("né\x7f\x7f".as_bytes()));
         assert!(is_empty_after(b"fix it\x1b[13u"));
         assert!(is_empty_after(b"fix it\x1b[99;5u"));
         assert!(!is_empty_after(b"fix it\x1b[97;5u"));
+    }
+
+    #[test]
+    fn a_key_that_can_bring_back_an_old_text_may_leave_one_until_it_is_sent() {
+        let may_hold_text_after = |keys: &[u8]| {
+            let mut draft = Draft::default();
+            draft.note(keys);
+            draft.may_hold_text()
+        };
+
+        assert!(may_hold_text_after(b"fix it"));
+        assert!(may_hold_text_after(b"\x1b[A"));
+        assert!(may_hold_text_after(b"\x12"));
+        assert!(!may_hold_text_after(b"\x1b[A\r"));
+        assert!(!may_hold_text_after(b"\t\x03"));
+        assert!(!may_hold_text_after(b"\x1b[5~\x1b[C"));
     }
 
     #[test]

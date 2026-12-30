@@ -52,6 +52,7 @@ impl Question for Patience {
             | Key::Erase
             | Key::EraseLine
             | Key::Letter(_)
+            | Key::Control
             | Key::Other => None,
         }
     }

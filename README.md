@@ -97,7 +97,8 @@ When the agent ends you are back in the menu.
 - When it needs you, write the answer on your node in Windmill and complete it. The agent is told that its node can be
   worked again, and gets other nodes meanwhile.
 - When it stops and has done neither, you may be talking to it, so nothing is typed. Once nobody has pressed a key for 10
-  minutes it is reminded that its node is still open. That happens once for each time it gets a node.
+  minutes it is reminded that its node is still open. That happens once for each time it gets a node, and not
+  while a text of yours may stand unsent in its input.
 - You can type to the agent at any time. The runner never types into text you have not sent yet.
 
 It looks at the roadmap every 30 seconds, and at once when the agent gets ready.
