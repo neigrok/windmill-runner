@@ -11,7 +11,8 @@ use tokio::time::timeout;
 use url::Url;
 use uuid::Uuid;
 
-use crate::credentials::{Credentials, CredentialsError};
+use crate::credentials::{CredentialStore, CredentialsError};
+use crate::last_page::LastPage;
 use crate::oauth::{OAuthError, OAuthServer};
 
 #[derive(Debug, Error)]
@@ -20,8 +21,10 @@ pub enum LoginError {
     OAuth(#[from] OAuthError),
     #[error("the browser's answer could not be received: {0}")]
     Listening(#[from] io::Error),
-    #[error("you were not signed in: {0}")]
-    Declined(String),
+    #[error("you said no in the browser, so nothing changed")]
+    Declined,
+    #[error("Windmill did not sign you in: {0}")]
+    Refused(String),
     #[error("the sign-in could not be kept: {0}")]
     Unkept(#[from] CredentialsError),
 }
@@ -29,6 +32,7 @@ pub enum LoginError {
 // One sign-in: a person says yes in the browser, and the browser brings the answer back to this Mac.
 pub struct Login {
     server: OAuthServer,
+    endpoint: String,
     listener: TcpListener,
     client: String,
     redirect: String,
@@ -39,6 +43,8 @@ pub struct Login {
 
 impl Login {
     const BACK: &'static str = "/callback";
+    // What Windmill sends back when the person says no.
+    const DECLINED: &'static str = "access_denied";
     const PATIENCE: Duration = Duration::from_secs(2);
 
     pub async fn new(http: reqwest::Client, endpoint: &str) -> Result<Login, LoginError> {
@@ -54,6 +60,7 @@ impl Login {
 
         Ok(Login {
             server,
+            endpoint: endpoint.to_owned(),
             listener,
             client,
             redirect,
@@ -68,7 +75,8 @@ impl Login {
         &self.url
     }
 
-    pub async fn finish(self) -> Result<Credentials, LoginError> {
+    // The page comes last, so that it only says what is so.
+    pub async fn finish(self, store: &CredentialStore) -> Result<(), LoginError> {
         loop {
             let (stream, _) = self.listener.accept().await?;
             let mut stream = BufReader::new(stream);
@@ -79,55 +87,54 @@ impl Login {
                 continue;
             };
             let asked = line.split(' ').nth(1).and_then(|target| self.url_of(target));
-            let Some(asked) = asked.filter(|asked| asked.path() == Self::BACK) else {
-                Self::answer(stream, "404 Not Found", "There is nothing here.").await;
-                continue;
-            };
             let sent = |name: &str| {
-                asked
-                    .query_pairs()
-                    .find(|(key, _)| key == name)
-                    .map(|(_, value)| value.into_owned())
+                let asked = asked.as_ref().filter(|asked| asked.path() == Self::BACK)?;
+                let (_, value) = asked.query_pairs().find(|(key, _)| key == name)?;
+                Some(value.into_owned())
             };
 
             // Any page can send a browser here. Only this sign-in knows its state.
             if sent("state").as_ref() != Some(&self.state) {
-                Self::answer(
-                    stream,
-                    "400 Bad Request",
-                    "This is not the sign-in's answer.",
-                )
-                .await;
+                Self::answer(stream, LastPage::Unknown).await;
                 continue;
             }
-            let Some(code) = sent("code") else {
-                let reason = sent("error").unwrap_or_else(|| "no code came back".to_owned());
-                Self::answer(stream, "200 OK", "Not signed in. You can close this page.").await;
-                return Err(LoginError::Declined(reason));
+
+            let kept = match (sent("code"), sent("error")) {
+                (Some(code), _) => self.keep(&code, store).await,
+                (None, Some(error)) if error == Self::DECLINED => Err(LoginError::Declined),
+                (None, Some(error)) => Err(LoginError::Refused(error)),
+                (None, None) => Err(LoginError::Refused("no code came back".to_owned())),
+            };
+            let page = match &kept {
+                Ok(()) => LastPage::SignedIn,
+                Err(LoginError::Declined) => LastPage::Declined,
+                Err(
+                    LoginError::OAuth(_)
+                    | LoginError::Listening(_)
+                    | LoginError::Refused(_)
+                    | LoginError::Unkept(_),
+                ) => LastPage::Failed,
             };
 
-            let exchanged =
-                self.server.exchange(&self.client, &self.redirect, &code, &self.verifier).await;
-            let words = match exchanged {
-                Ok(_) => "windmill-runner is signed in. You can close this page.",
-                Err(_) => "That did not work. The terminal says why.",
-            };
-            Self::answer(stream, "200 OK", words).await;
-            return Ok(exchanged?);
+            Self::answer(stream, page).await;
+            return kept;
         }
+    }
+
+    async fn keep(&self, code: &str, store: &CredentialStore) -> Result<(), LoginError> {
+        let exchange = self.server.exchange(&self.client, &self.redirect, code, &self.verifier);
+        let credentials = exchange.await?;
+
+        let lock = store.lock().await?;
+        Ok(store.save(&lock, &self.endpoint, &credentials)?)
     }
 
     fn url_of(&self, target: &str) -> Option<Url> {
         Url::parse(&self.redirect).ok()?.join(target).ok()
     }
 
-    // A browser that has gone away misses only these words.
-    async fn answer(mut stream: BufReader<TcpStream>, status: &str, words: &str) {
-        let reply = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\
-             Connection: close\r\n\r\n{words}",
-            words.len()
-        );
+    // A browser that has gone away misses only its page.
+    async fn answer(mut stream: BufReader<TcpStream>, page: LastPage) {
         // Reading the rest of the request first keeps the browser from seeing a reset.
         let mut rest = String::new();
         while let Ok(Ok(read)) = timeout(Self::PATIENCE, stream.read_line(&mut rest)).await {
@@ -136,7 +143,8 @@ impl Login {
             }
             rest.clear();
         }
-        let _ = stream.write_all(reply.as_bytes()).await;
+
+        let _ = stream.write_all(page.response().as_bytes()).await;
         let _ = stream.shutdown().await;
     }
 }
