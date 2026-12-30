@@ -8,7 +8,7 @@ pub struct IdError {
     value: String,
 }
 
-// An id becomes a folder, a branch and an argument, so nothing that means more in one of them passes.
+// An id is typed into the agent, so nothing that means more than itself passes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct SafeId(String);
 
@@ -69,6 +69,10 @@ impl KindLabel {
 
         Some(KindLabel(label))
     }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,15 +87,23 @@ pub struct Node {
     id: NodeId,
     kind: Option<KindLabel>,
     state: NodeState,
+    prerequisites: Vec<NodeId>,
     opens_roadmap: bool,
 }
 
 impl Node {
-    pub fn new(id: NodeId, kind: Option<KindLabel>, state: NodeState, opens_roadmap: bool) -> Node {
+    pub fn new(
+        id: NodeId,
+        kind: Option<KindLabel>,
+        state: NodeState,
+        prerequisites: Vec<NodeId>,
+        opens_roadmap: bool,
+    ) -> Node {
         Node {
             id,
             kind,
             state,
+            prerequisites,
             opens_roadmap,
         }
     }
@@ -124,17 +136,30 @@ pub enum Standing {
 // The nodes of one roadmap, in the order its author gave them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roadmap {
+    title: String,
     kinds: Vec<KindLabel>,
     nodes: Vec<Node>,
 }
 
 impl Roadmap {
-    pub fn new(kinds: Vec<KindLabel>, nodes: Vec<Node>) -> Roadmap {
-        Roadmap { kinds, nodes }
+    pub fn new(title: &str, kinds: Vec<KindLabel>, nodes: Vec<Node>) -> Roadmap {
+        Roadmap {
+            title: title.to_owned(),
+            kinds,
+            nodes,
+        }
     }
 
-    pub fn has_kind(&self, kind: &KindLabel) -> bool {
-        self.kinds.contains(kind)
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn kinds(&self) -> &[KindLabel] {
+        &self.kinds
+    }
+
+    pub fn count_workable(&self, kind: &KindLabel) -> usize {
+        self.nodes.iter().filter(|node| node.standing(kind) == Standing::Workable).count()
     }
 
     pub fn standing(&self, id: &NodeId, kind: &KindLabel) -> Standing {
@@ -142,6 +167,13 @@ impl Roadmap {
             .iter()
             .find(|node| node.id() == id)
             .map_or(Standing::NotOurs, |node| node.standing(kind))
+    }
+
+    pub fn prerequisites(&self, id: &NodeId) -> &[NodeId] {
+        self.nodes
+            .iter()
+            .find(|node| node.id() == id)
+            .map_or(&[], |node| node.prerequisites.as_slice())
     }
 
     // A held node that can be worked again comes before any new one. `held` is in the order the nodes were taken.
@@ -165,7 +197,13 @@ mod tests {
     use super::*;
 
     fn node(id: &str, kind: &str, state: NodeState) -> Node {
-        Node::new(NodeId::new(id).unwrap(), KindLabel::new(kind), state, false)
+        Node::new(
+            NodeId::new(id).unwrap(),
+            KindLabel::new(kind),
+            state,
+            vec![],
+            false,
+        )
     }
 
     #[test]
@@ -175,9 +213,11 @@ mod tests {
             NodeId::new("split-task").unwrap(),
             KindLabel::new("Developer"),
             NodeState::Available,
+            vec![],
             true,
         );
         let roadmap = Roadmap::new(
+            "Synthetic roadmap",
             vec![],
             vec![
                 node("done-task", "Developer", NodeState::Complete),
@@ -199,6 +239,7 @@ mod tests {
     fn a_held_node_that_can_be_worked_again_comes_first_in_the_order_it_was_taken() {
         let developer = KindLabel::new("Developer").unwrap();
         let roadmap = Roadmap::new(
+            "Synthetic roadmap",
             vec![],
             vec![
                 node("new-task", "Developer", NodeState::Available),
@@ -223,9 +264,11 @@ mod tests {
             NodeId::new("split-task").unwrap(),
             KindLabel::new("Developer"),
             NodeState::Locked,
+            vec![],
             true,
         );
         let roadmap = Roadmap::new(
+            "Synthetic roadmap",
             vec![],
             vec![
                 node("big-task", "Developer", NodeState::Available),

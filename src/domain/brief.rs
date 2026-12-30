@@ -17,7 +17,7 @@ impl Guide {
     }
 }
 
-// What a new session is told of its node. The guides are the owner's, the farthest first.
+// What the agent is told of its node. The guides are the owner's, the farthest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Brief {
     tree: TreeId,
@@ -28,7 +28,7 @@ pub struct Brief {
 }
 
 impl Brief {
-    // How the runner learns that a session is ready for what comes next.
+    // How the runner learns that the agent is ready for what comes next.
     const WHEN_YOU_STOP: &'static str = "
 # When you stop
 
@@ -52,6 +52,10 @@ turn: you are told when yours can be worked again.
         }
     }
 
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
     pub fn first_message(&self) -> String {
         let mut message = format!(
             "Your node is `{}` in the roadmap `{}`: {}\n\n{}\n",
@@ -72,37 +76,15 @@ turn: you are told when yours can be worked again.
         message
     }
 
-    pub fn takeover_message(&self) -> String {
+    // For a node the agent had before, and left waiting for an answer or for other nodes.
+    pub fn again_message(&self) -> String {
         format!(
-            "{}\nAn earlier session worked on this node, and its conversation is gone. Before you go on, read what it \
-             left on the node, on the nodes in front of it and on your branch, and merge origin/main.\n",
-            self.first_message()
+            "Your node `{}` in the roadmap `{}`, {}, can be worked again. Read it and the nodes in front of it: if you \
+             asked a question, its answer is written there. Then carry on from where you stopped.\n",
+            self.node.as_str(),
+            self.tree.as_str(),
+            self.label
         )
-    }
-}
-
-// What a session that knows its node is told when it is to go on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Nudge {
-    Unlocked,
-    Reminder,
-}
-
-impl Nudge {
-    pub fn message(self, tree: &TreeId, node: &NodeId) -> String {
-        let tree = tree.as_str();
-        let node = node.as_str();
-        match self {
-            Nudge::Unlocked => format!(
-                "Your node `{node}` in the roadmap `{tree}` can be worked again. Read it and the nodes in front of it: if \
-                 you asked a question, its answer is written on it. Then carry on from where you stopped."
-            ),
-            Nudge::Reminder => format!(
-                "You stopped, but your node `{node}` in the roadmap `{tree}` is still available. Read it and the nodes in \
-                 front of it, then finish it. If you need the owner, put a question node in front of it. If it is \
-                 done, write the evidence on it and complete it."
-            ),
-        }
     }
 }
 
@@ -111,7 +93,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_session_is_told_its_node_and_the_guides_above_it() {
+    fn the_agent_is_told_its_node_and_the_guides_above_it() {
         let brief = Brief::new(
             TreeId::new("t_0000000000000001").unwrap(),
             NodeId::new("big-task").unwrap(),
