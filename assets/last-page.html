@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{heading}} — Windmill</title>
+<link rel="icon" type="image/png" href="data:image/png;base64,{{icon}}">
+<style>
+  :root {
+    --canvas: #F9F5EB;
+    --card: #FFFFFF;
+    --border: #E5D9C0;
+    --text: #211B13;
+    --quiet-text: #6F5F45;
+    --shadow: 0 2px 8px rgba(33, 27, 19, 0.06), 0 1px 2px rgba(33, 27, 19, 0.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --canvas: #0B0B0C;
+      --card: #171719;
+      --border: #222224;
+      --text: #F2F0EB;
+      --quiet-text: #B4B2AC;
+      --shadow: 0 2px 8px rgba(0, 0, 0, 0.44), 0 1px 2px rgba(0, 0, 0, 0.3);
+    }
+  }
+  body {
+    display: flex;
+    box-sizing: border-box;
+    min-height: 100vh;
+    margin: 0;
+    padding: 32px 16px;
+    background: var(--canvas);
+    color: var(--text);
+    font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  }
+  main {
+    box-sizing: border-box;
+    width: 440px;
+    max-width: 100%;
+    margin: auto;
+    padding: 32px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: var(--shadow);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 0.35em;
+    color: var(--quiet-text);
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .brand img { display: block; }
+  h1 {
+    margin: 16px 0 0;
+    font-size: 24px;
+    font-weight: 500;
+    line-height: 1.35;
+    letter-spacing: -0.02em;
+  }
+  p {
+    margin: 8px 0 0;
+    color: var(--quiet-text);
+    font-size: 16px;
+    line-height: 24px;
+    text-wrap: pretty;
+  }
+  @media (max-width: 480px) {
+    body { padding: 16px; }
+    main { padding: 24px; }
+  }
+</style>
+</head>
+<body>
+<main>
+<div class="brand">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="data:image/svg+xml;base64,{{night-mark}}">
+<img src="data:image/svg+xml;base64,{{mark}}" alt="" width="24" height="24">
+</picture>
+Windmill
+</div>
+<h1>{{heading}}</h1>
+<p>{{next}}</p>
+</main>
+</body>
+</html>

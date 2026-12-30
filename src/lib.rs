@@ -2,6 +2,7 @@ pub mod agents;
 pub mod credentials;
 pub mod domain;
 pub mod feeder;
+pub mod last_page;
 pub mod login;
 pub mod menu;
 pub mod oauth;

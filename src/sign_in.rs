@@ -49,10 +49,7 @@ impl SignIn {
     }
 
     pub async fn finish(&self, login: Login) -> Result<(), LoginError> {
-        let credentials = login.finish().await?;
-        let lock = self.store.lock().await?;
-
-        Ok(self.store.save(&lock, &self.endpoint, &credentials)?)
+        login.finish(&self.store).await
     }
 
     pub async fn token(&self) -> Result<Token, SignInError> {
