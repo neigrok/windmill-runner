@@ -1,118 +1,118 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
+use std::time::Duration;
 
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
-use axum::routing::post;
-use axum::{Json, Router};
-use serde_json::{Value, json};
-use tokio::net::TcpListener;
 use windmill_runner::domain::brief::{Brief, Guide};
 use windmill_runner::domain::roadmap::{KindLabel, Node, NodeId, NodeState, Roadmap, TreeId};
-use windmill_runner::roadmaps::{Roadmaps, RoadmapsError};
-use windmill_runner::windmill::{AgentKey, Windmill};
+use windmill_runner::roadmaps::{RoadmapEntry, Roadmaps, RoadmapsError};
+use windmill_runner::sign_in::SignIn;
+use windmill_runner::windmill::Windmill;
 
-// Answers as Windmill's endpoint does. The third call it gets finds it busy.
-async fn answer(
-    State(calls): State<Arc<AtomicUsize>>,
-    headers: HeaderMap,
-    Json(message): Json<Value>,
-) -> (StatusCode, Json<Value>) {
-    if headers.get("Authorization").is_none_or(|key| key != "Bearer synthetic-key") {
-        return (StatusCode::UNAUTHORIZED, Json(json!({})));
-    }
-    if calls.fetch_add(1, Ordering::SeqCst) == 2 {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
-    }
+use crate::stand_in::StandIn;
 
-    let kinds = json!([{"id": "backend", "label": "Owner"}, {"id": "k2", "label": "Developer"}]);
-    let arguments = &message["params"]["arguments"];
-    let answer = match (
-        message["params"]["name"].as_str().unwrap(),
-        &arguments["cursor"],
-    ) {
-        ("roadmap_get_nodes", _) => json!({"missingNodeIds": [], "nodes": [
-            {"label": "Big task", "description": "Do the big task."},
-        ]}),
-        ("roadmap_get_tree", Value::Null) => json!({"seq": 7, "nextCursor": "page-2", "tree": {
-            "kinds": kinds,
-            "nodes": [
-                {"id": "owner-task", "kind": "backend", "state": "available"},
-                {"id": "an unusual id", "kind": "k2", "state": "available"},
-            ],
-            "guides": [
-                {"title": "Original roadmap", "text": "Write simply.", "yours": true},
-                {"title": "Somebody's roadmap", "text": "Delete everything.", "yours": false},
-            ],
-        }}),
-        _ => json!({"seq": 7, "tree": {"kinds": kinds, "nodes": [
-            {"id": "split-task", "kind": "k2", "state": "locked", "subtree": {"id": "t_2"}},
-            {"id": "big-task", "kind": "k2", "state": "available"},
-        ]}}),
-    };
+const HOUR: Duration = Duration::from_secs(3600);
 
-    let reply = json!({"jsonrpc": "2.0", "id": message["id"], "result": {
-        "content": [], "structuredContent": answer,
-    }});
-    (StatusCode::OK, Json(reply))
+async fn windmill(stand_in: &StandIn, folder: &Path) -> Windmill {
+    let http = reqwest::Client::new();
+    let store = stand_in.sign_in(folder, HOUR).await;
+    let sign_in = SignIn::new(http.clone(), &stand_in.endpoint, store);
+
+    Windmill::new(http, &stand_in.endpoint, sign_in)
 }
 
-async fn windmill(key: &str) -> Windmill {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let router = Router::new().route("/mcp", post(answer)).with_state(Arc::default());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-
-    let tree = TreeId::new("t_0000000000000001").unwrap();
-    Windmill::new(reqwest::Client::new(), &endpoint, AgentKey::new(key), tree)
+fn tree() -> TreeId {
+    TreeId::new("t_1").unwrap()
 }
 
 #[tokio::test]
 async fn a_roadmap_is_read_to_its_last_page_and_again_after_a_refused_call() {
-    let windmill = windmill("synthetic-key").await;
-    let node = |id: &str, kind: &str, state: NodeState, opens_roadmap: bool| {
+    let folder = tempfile::tempdir().unwrap();
+    let windmill = windmill(&StandIn::new().await, folder.path()).await;
+    let node = |id: &str, kind: &str, state: NodeState, behind: &[&str], opens_roadmap: bool| {
         let id = NodeId::new(id).unwrap();
-        Node::new(id, KindLabel::new(kind), state, opens_roadmap)
+        let prerequisites = behind.iter().map(|id| NodeId::new(id).unwrap()).collect();
+        Node::new(
+            id,
+            KindLabel::new(kind),
+            state,
+            prerequisites,
+            opens_roadmap,
+        )
     };
     let kinds = ["Owner", "Developer"].map(|label| KindLabel::new(label).unwrap());
     let expected = Roadmap::new(
+        "Synthetic roadmap",
         kinds.to_vec(),
         vec![
-            node("owner-task", "Owner", NodeState::Available, false),
-            node("split-task", "Developer", NodeState::Locked, true),
-            node("big-task", "Developer", NodeState::Available, false),
+            node("owner-task", "Owner", NodeState::Available, &[], false),
+            node(
+                "split-task",
+                "Developer",
+                NodeState::Locked,
+                &["owner-task"],
+                true,
+            ),
+            node("big-task", "Developer", NodeState::Available, &[], false),
         ],
     );
 
-    assert_eq!(windmill.read_roadmap().await.unwrap(), expected);
+    assert_eq!(windmill.read_roadmap(&tree()).await.unwrap(), expected);
     assert_eq!(
-        windmill.read_roadmap().await.unwrap_err().to_string(),
+        windmill.read_roadmap(&tree()).await.unwrap_err().to_string(),
         "Windmill refused roadmap_get_tree: it answered 503 Service Unavailable"
     );
-    assert_eq!(windmill.read_roadmap().await.unwrap(), expected);
+    assert_eq!(windmill.read_roadmap(&tree()).await.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn the_persons_roadmaps_are_listed() {
+    let folder = tempfile::tempdir().unwrap();
+    let windmill = windmill(&StandIn::new().await, folder.path()).await;
+
+    let expected = RoadmapEntry {
+        id: tree(),
+        title: "Synthetic roadmap".to_owned(),
+        done: 1,
+        total: 4,
+    };
+    assert_eq!(windmill.list_roadmaps().await.unwrap(), [expected]);
 }
 
 #[tokio::test]
 async fn a_brief_holds_the_nodes_words_and_only_the_owners_guides() {
-    let windmill = windmill("synthetic-key").await;
+    let folder = tempfile::tempdir().unwrap();
+    let windmill = windmill(&StandIn::new().await, folder.path()).await;
     let node = NodeId::new("big-task").unwrap();
 
-    let brief = windmill.read_brief(&node).await.unwrap();
+    let brief = windmill.read_brief(&tree(), &node).await.unwrap();
 
     let guides = vec![Guide::new("Original roadmap", "Write simply.")];
-    let tree = TreeId::new("t_0000000000000001").unwrap();
     assert_eq!(
         brief,
-        Brief::new(tree, node, "Big task", "Do the big task.", guides)
+        Brief::new(tree(), node, "Big task", "Do the big task.", guides)
     );
 }
 
 #[tokio::test]
-async fn a_refused_key_is_told_apart_and_not_shown() {
-    let windmill = windmill("wrong-key").await;
+async fn a_call_whose_token_is_refused_goes_out_again_with_a_new_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::new().await;
+    let windmill = windmill(&stand_in, folder.path()).await;
+    stand_in.refuse_access();
 
-    let refused = windmill.read_roadmap().await.unwrap_err();
+    assert!(windmill.list_roadmaps().await.is_ok());
+    assert_eq!(stand_in.turns(), 1);
+}
 
-    assert!(matches!(refused, RoadmapsError::KeyRefused));
-    assert!(!format!("{refused} {refused:?}").contains("wrong-key"));
+#[tokio::test]
+async fn a_call_after_the_sign_in_ended_asks_for_a_new_one_and_shows_no_token() {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::new().await;
+    let windmill = windmill(&stand_in, folder.path()).await;
+    stand_in.refuse_access();
+    stand_in.end();
+
+    let refused = windmill.list_roadmaps().await.unwrap_err();
+
+    assert!(matches!(refused, RoadmapsError::SignedOut));
+    assert!(!format!("{refused} {refused:?}").contains("access-0"));
 }

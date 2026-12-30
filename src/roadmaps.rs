@@ -3,25 +3,38 @@ use std::future::Future;
 use thiserror::Error;
 
 use crate::domain::brief::Brief;
-use crate::domain::roadmap::{NodeId, Roadmap};
+use crate::domain::roadmap::{NodeId, Roadmap, TreeId};
 
 #[derive(Debug, Error)]
 pub enum RoadmapsError {
     #[error("Windmill did not answer {tool}: {reason}")]
     Unanswered { tool: &'static str, reason: String },
-    #[error(
-        "Windmill refused the agent's key. Make a new one and put it where keyCommand reads it"
-    )]
-    KeyRefused,
+    #[error("not signed in. Type `login` at the `windmill>` prompt")]
+    SignedOut,
     #[error("Windmill refused {tool}: {reason}")]
     Refused { tool: &'static str, reason: String },
     #[error("Windmill's answer to {tool} could not be read: {reason}")]
     Unreadable { tool: &'static str, reason: String },
 }
 
-// Where the agent's work comes from: one roadmap.
-pub trait Roadmaps {
-    fn read_roadmap(&self) -> impl Future<Output = Result<Roadmap, RoadmapsError>>;
+// One of the person's roadmaps, as the list of them shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoadmapEntry {
+    pub id: TreeId,
+    pub title: String,
+    pub done: u64,
+    pub total: u64,
+}
 
-    fn read_brief(&self, node: &NodeId) -> impl Future<Output = Result<Brief, RoadmapsError>>;
+// Where the agent's work comes from.
+pub trait Roadmaps {
+    fn list_roadmaps(&self) -> impl Future<Output = Result<Vec<RoadmapEntry>, RoadmapsError>>;
+
+    fn read_roadmap(&self, tree: &TreeId) -> impl Future<Output = Result<Roadmap, RoadmapsError>>;
+
+    fn read_brief(
+        &self,
+        tree: &TreeId,
+        node: &NodeId,
+    ) -> impl Future<Output = Result<Brief, RoadmapsError>>;
 }

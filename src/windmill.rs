@@ -3,19 +3,11 @@ use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{Value, json};
 
+use crate::credentials::Token;
 use crate::domain::brief::{Brief, Guide};
 use crate::domain::roadmap::{KindLabel, Node, NodeId, NodeState, Roadmap, TreeId};
-use crate::roadmaps::{Roadmaps, RoadmapsError};
-
-// It has no `Debug` and no `Display`, so no error and no log line can carry it.
-#[derive(Clone)]
-pub struct AgentKey(String);
-
-impl AgentKey {
-    pub fn new(key: &str) -> AgentKey {
-        AgentKey(key.to_owned())
-    }
-}
+use crate::roadmaps::{RoadmapEntry, Roadmaps, RoadmapsError};
+use crate::sign_in::{SignIn, SignInError};
 
 #[derive(Deserialize)]
 struct ReplyIn {
@@ -53,7 +45,22 @@ struct TreePageIn {
 }
 
 #[derive(Deserialize)]
+struct TreeListIn {
+    trees: Vec<TreeEntryIn>,
+}
+
+#[derive(Deserialize)]
+struct TreeEntryIn {
+    id: String,
+    title: String,
+    done: u64,
+    total: u64,
+}
+
+#[derive(Deserialize)]
 struct TreeIn {
+    #[serde(default)]
+    title: String,
     kinds: Vec<KindIn>,
     nodes: Vec<NodeIn>,
     #[serde(default)]
@@ -72,6 +79,8 @@ struct NodeIn {
     id: String,
     kind: Option<String>,
     state: NodeStateIn,
+    #[serde(default)]
+    prerequisites: Vec<String>,
     opens: Option<IgnoredAny>,
     subtree: Option<IgnoredAny>,
 }
@@ -113,24 +122,24 @@ impl From<NodeStateIn> for NodeState {
     }
 }
 
-// One roadmap over Windmill's MCP endpoint, which keeps no session: every call stands alone.
+// Roadmaps over Windmill's MCP endpoint, which keeps no session: every call stands alone.
+#[derive(Clone)]
 pub struct Windmill {
     http: reqwest::Client,
     endpoint: String,
-    key: AgentKey,
-    tree: TreeId,
+    sign_in: SignIn,
 }
 
 impl Windmill {
+    const LIST_TREES: &'static str = "roadmap_list_trees";
     const GET_TREE: &'static str = "roadmap_get_tree";
     const GET_NODES: &'static str = "roadmap_get_nodes";
 
-    pub fn new(http: reqwest::Client, endpoint: &str, key: AgentKey, tree: TreeId) -> Windmill {
+    pub fn new(http: reqwest::Client, endpoint: &str, sign_in: SignIn) -> Windmill {
         Windmill {
             http,
             endpoint: endpoint.to_owned(),
-            key,
-            tree,
+            sign_in,
         }
     }
 
@@ -145,24 +154,39 @@ impl Windmill {
         };
         let unreadable = |reason: String| RoadmapsError::Unreadable { tool, reason };
 
-        let response = self
+        let signed_out = |error: SignInError| match error {
+            SignInError::SignedOut => RoadmapsError::SignedOut,
+            SignInError::OAuth(_) | SignInError::Credentials(_) => RoadmapsError::Unanswered {
+                tool,
+                reason: error.to_string(),
+            },
+        };
+        let request = self
             .http
             .post(&self.endpoint)
-            .bearer_auth(&self.key.0)
             .header("Accept", "application/json, text/event-stream")
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
                 "params": {"name": tool, "arguments": arguments},
-            }))
-            .send()
-            .await
-            .map_err(unanswered)?;
+            }));
+        let send = async |token: &Token| {
+            let request = request.try_clone().unwrap_or_else(|| self.http.post(&self.endpoint));
+            request.bearer_auth(token.as_str()).send().await.map_err(unanswered)
+        };
+
+        // A token can end before its time, so a refused one is renewed once.
+        let token = self.sign_in.token().await.map_err(signed_out)?;
+        let mut response = send(&token).await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            let token = self.sign_in.renew(&token).await.map_err(signed_out)?;
+            response = send(&token).await?;
+        }
 
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
-            return Err(RoadmapsError::KeyRefused);
+            return Err(RoadmapsError::SignedOut);
         }
         if !status.is_success() {
             return Err(RoadmapsError::Refused {
@@ -198,15 +222,29 @@ impl Windmill {
 }
 
 impl Roadmaps for Windmill {
-    async fn read_roadmap(&self) -> Result<Roadmap, RoadmapsError> {
+    async fn list_roadmaps(&self) -> Result<Vec<RoadmapEntry>, RoadmapsError> {
+        let list: TreeListIn = self.call(Self::LIST_TREES, json!({})).await?;
+        let entries = list.trees.into_iter().filter_map(|tree| {
+            Some(RoadmapEntry {
+                id: TreeId::new(&tree.id).ok()?,
+                title: tree.title,
+                done: tree.done,
+                total: tree.total,
+            })
+        });
+
+        Ok(entries.collect())
+    }
+
+    async fn read_roadmap(&self, tree: &TreeId) -> Result<Roadmap, RoadmapsError> {
         let mut nodes = Vec::new();
         let mut first_seq: Option<u64> = None;
         let mut cursor: Option<String> = None;
 
         loop {
             let mut arguments = json!({
-                "treeId": self.tree.as_str(),
-                "fields": ["id", "kind", "state", "opens", "subtree"],
+                "treeId": tree.as_str(),
+                "fields": ["id", "kind", "state", "prerequisites", "opens", "subtree"],
                 "kindFields": ["id", "label"],
                 "includeGuides": false,
             });
@@ -232,20 +270,28 @@ impl Roadmaps for Windmill {
                 let label = kind.and_then(|kind| KindLabel::new(&kind.label));
                 let opens_roadmap = node.opens.is_some() || node.subtree.is_some();
 
-                nodes.push(Node::new(id, label, node.state.into(), opens_roadmap));
+                let prerequisites = node.prerequisites.iter().filter_map(|id| NodeId::new(id).ok());
+
+                nodes.push(Node::new(
+                    id,
+                    label,
+                    node.state.into(),
+                    prerequisites.collect(),
+                    opens_roadmap,
+                ));
             }
 
             cursor = page.next_cursor;
             if cursor.is_none() {
                 let labels = page.tree.kinds.iter().filter_map(|kind| KindLabel::new(&kind.label));
-                return Ok(Roadmap::new(labels.collect(), nodes));
+                return Ok(Roadmap::new(&page.tree.title, labels.collect(), nodes));
             }
         }
     }
 
-    async fn read_brief(&self, node: &NodeId) -> Result<Brief, RoadmapsError> {
+    async fn read_brief(&self, tree: &TreeId, node: &NodeId) -> Result<Brief, RoadmapsError> {
         let arguments = json!({
-            "treeId": self.tree.as_str(),
+            "treeId": tree.as_str(),
             "nodeIds": [node.as_str()],
             "fields": ["label", "description"],
         });
@@ -258,7 +304,7 @@ impl Roadmaps for Windmill {
         };
 
         let arguments = json!({
-            "treeId": self.tree.as_str(),
+            "treeId": tree.as_str(),
             "fields": ["id", "state"],
             "limit": 1,
             "includeGuides": true,
@@ -273,7 +319,7 @@ impl Roadmaps for Windmill {
             .collect();
 
         Ok(Brief::new(
-            self.tree.clone(),
+            tree.clone(),
             node.clone(),
             &text.label,
             &text.description,

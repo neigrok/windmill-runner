@@ -1,0 +1,240 @@
+use std::cell::RefCell;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::rc::Rc;
+use std::time::Duration;
+
+use pty_process::Command;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
+use windmill_runner::domain::brief::Brief;
+use windmill_runner::domain::feed::AgentState;
+use windmill_runner::domain::roadmap::{KindLabel, Node, NodeId, NodeState, Roadmap, TreeId};
+use windmill_runner::feeder::Feeder;
+use windmill_runner::roadmaps::{RoadmapEntry, Roadmaps, RoadmapsError};
+use windmill_runner::terminal::proxy::Proxy;
+use windmill_runner::terminal::screen::Size;
+
+// A roadmap of two nodes in a folder. A node is complete once `<id>.done` is there.
+struct FolderRoadmap(PathBuf);
+
+impl Roadmaps for FolderRoadmap {
+    async fn list_roadmaps(&self) -> Result<Vec<RoadmapEntry>, RoadmapsError> {
+        Ok(vec![])
+    }
+
+    async fn read_roadmap(&self, _tree: &TreeId) -> Result<Roadmap, RoadmapsError> {
+        let developer = KindLabel::new("Developer").unwrap();
+        let nodes = ["one", "two"].map(|id| {
+            let state = match self.0.join(format!("{id}.done")).exists() {
+                true => NodeState::Complete,
+                false => NodeState::Available,
+            };
+            Node::new(
+                NodeId::new(id).unwrap(),
+                Some(developer.clone()),
+                state,
+                vec![],
+                false,
+            )
+        });
+
+        Ok(Roadmap::new(
+            "Synthetic roadmap",
+            vec![developer],
+            nodes.to_vec(),
+        ))
+    }
+
+    async fn read_brief(&self, tree: &TreeId, node: &NodeId) -> Result<Brief, RoadmapsError> {
+        let label = format!("Task {}", node.as_str());
+
+        Ok(Brief::new(
+            tree.clone(),
+            node.clone(),
+            &label,
+            "Do it.",
+            vec![],
+        ))
+    }
+}
+
+#[derive(Clone, Default)]
+struct Shown(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Shown {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Shown {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.borrow()).into_owned()
+    }
+
+    async fn wait_for(&self, text: &str) {
+        while !self.text().contains(text) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+// Runs a shell script as the agent, while `person` presses keys and changes the window.
+async fn run<P>(
+    folder: &Path,
+    script: &str,
+    person: impl FnOnce(Shown, UnboundedSender<Vec<u8>>, UnboundedSender<Size>) -> P,
+) -> (ExitStatus, String)
+where
+    P: Future<Output = ()>,
+{
+    let shown = Shown::default();
+    let (key_sender, mut keys) = unbounded_channel();
+    let (size_sender, sizes) = unbounded_channel();
+    let (news_sender, news) = unbounded_channel();
+    let (agent, agent_seen) = watch::channel(AgentState::default());
+    let feeder = Feeder::new(
+        FolderRoadmap(folder.to_owned()),
+        TreeId::new("t_1").unwrap(),
+        KindLabel::new("Developer").unwrap(),
+        Duration::from_millis(50),
+    );
+    let size = Size {
+        rows: 24,
+        columns: 100,
+    };
+    let proxy = Proxy::new(shown.clone(), size, false, "Synthetic roadmap", agent);
+    let command = Command::new("/bin/sh").args(["-c", script]).current_dir(folder);
+
+    let all = async {
+        tokio::join!(
+            proxy.run(command, &mut keys, sizes, news),
+            feeder.run(agent_seen, news_sender),
+            person(shown.clone(), key_sender, size_sender),
+        )
+    };
+    let (ended, (), ()) = timeout(Duration::from_secs(40), all).await.unwrap();
+
+    (ended.unwrap(), shown.text())
+}
+
+const READY: &str = r"ready() { printf '\033]7501;state=idle:app=agent\033\\'; }
+working() { printf '\033]7501;state=working:app=agent\033\\'; }
+stty -echo
+";
+
+#[tokio::test]
+async fn an_agent_gets_the_next_node_each_time_it_is_ready() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = [
+        READY,
+        "ready
+        while read -r line; do
+            working
+            printf '%s\\n' \"$line\" | cut -c1-40 >> heard
+            case \"$line\" in *'`one`'*) touch one.done;; *) touch two.done; exit 3;; esac
+            ready
+        done",
+    ];
+
+    let (ended, shown) = run(folder.path(), &script.concat(), async |_, _keys, _sizes| {}).await;
+
+    assert_eq!(
+        fs::read_to_string(folder.path().join("heard")).unwrap(),
+        "Your node is `one` in the roadmap `t_1`:\nYour node is `two` in the roadmap `t_1`:\n"
+    );
+    assert_eq!(ended.code(), Some(3));
+    assert!(shown.contains("● Synthetic roadmap · polling, 2 ready │ Task one · working"));
+}
+
+#[tokio::test]
+async fn a_node_waits_until_the_person_has_sent_their_own_text() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = [
+        READY,
+        r#"printf '\033[?2004hup'; read -r go; ready; read -r own; read -r first; read -r rest
+        printf '%s\n' "$own" "$first" > heard"#,
+    ]
+    .concat();
+    let person = async |shown: Shown, keys: UnboundedSender<Vec<u8>>, _sizes| {
+        shown.wait_for("up").await;
+        keys.send(b"\rmy own".to_vec()).unwrap();
+        shown.wait_for("waits until you send your text").await;
+        keys.send(b" words\r".to_vec()).unwrap();
+    };
+
+    run(folder.path(), &script, person).await;
+
+    assert_eq!(
+        fs::read_to_string(folder.path().join("heard")).unwrap(),
+        "my own words\n\u{1b}[200~Your node is `one` in the roadmap `t_1`: Task one\n"
+    );
+}
+
+#[tokio::test]
+async fn a_node_the_agent_missed_while_it_started_is_typed_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = [
+        READY,
+        "ready; read -r missed; read -r line; working; printf '%s' \"$line\" | cut -c1-18 > heard",
+    ];
+
+    run(folder.path(), &script.concat(), async |_, _keys, _sizes| {}).await;
+
+    assert_eq!(
+        fs::read_to_string(folder.path().join("heard")).unwrap(),
+        "Your node is `one`\n"
+    );
+}
+
+#[tokio::test]
+async fn keys_signals_and_the_windows_size_reach_the_agent() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = "trap 'echo interrupted; exit 7' INT
+        stty size
+        until [ \"$(stty size)\" = '39 120' ]; do sleep 0.05; done
+        echo resized
+        while :; do sleep 0.05; done";
+    let person =
+        async |shown: Shown, keys: UnboundedSender<Vec<u8>>, sizes: UnboundedSender<Size>| {
+            shown.wait_for("23 100").await;
+            let size = Size {
+                rows: 40,
+                columns: 120,
+            };
+            sizes.send(size).unwrap();
+            shown.wait_for("resized").await;
+            keys.send(b"\x03".to_vec()).unwrap();
+        };
+
+    let (ended, shown) = run(folder.path(), script, person).await;
+
+    assert_eq!(ended.code(), Some(7));
+    assert!(shown.contains("interrupted"));
+}
+
+#[tokio::test]
+async fn an_agent_that_suspends_itself_on_ctrl_z_is_brought_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let script =
+        "trap 'echo back; exit 5' CONT; stty susp undef; echo up; read -r go; kill -STOP $$";
+    let person = async |shown: Shown, keys: UnboundedSender<Vec<u8>>, _sizes| {
+        shown.wait_for("up").await;
+        keys.send(b"\n".to_vec()).unwrap();
+        keys.send(b"\x1a".to_vec()).unwrap();
+    };
+
+    let (ended, shown) = run(folder.path(), script, person).await;
+
+    assert_eq!(ended.code(), Some(5));
+    assert!(shown.contains("back"));
+}

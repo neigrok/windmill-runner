@@ -1,0 +1,278 @@
+use std::io::{self, Write};
+use std::process::ExitStatus;
+use std::time::Duration;
+
+use pty_process::Command;
+use rustix::process::{Pid, Signal, kill_process_group};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Child;
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+
+use crate::domain::feed::AgentState;
+use crate::domain::status::{Handover, Link, Status};
+use crate::feeder::News;
+use crate::terminal::draft::Draft;
+use crate::terminal::screen::{Screen, Size};
+
+// A node on its way to the agent. It has arrived once the agent starts to work after it was typed.
+struct Message {
+    text: String,
+    typed_at: Option<Instant>,
+    tries: usize,
+}
+
+impl Message {
+    const BEFORE_REPEAT: Duration = Duration::from_secs(10);
+    const MOST_TRIES: usize = 3;
+
+    fn was_just_typed(&self) -> bool {
+        self.typed_at.is_some_and(|at| at.elapsed() < Self::BEFORE_REPEAT)
+    }
+
+    fn has_failed(&self) -> bool {
+        self.tries == Self::MOST_TRIES && !self.was_just_typed()
+    }
+}
+
+// The agent in a terminal of its own, joined to the real one. The runner adds the status line and types the nodes in.
+pub struct Proxy<W> {
+    out: W,
+    screen: Screen,
+    status: Status,
+    draft: Draft,
+    message: Option<Message>,
+    // When the agent last wrote something, and when it last said something new of itself.
+    wrote_at: Instant,
+    reported_at: Instant,
+    agent: watch::Sender<AgentState>,
+}
+
+impl<W: Write> Proxy<W> {
+    const TICK: Duration = Duration::from_millis(100);
+    // An agent takes a return that comes with a paste for a part of it.
+    const BEFORE_RETURN: Duration = Duration::from_millis(400);
+    // On Ctrl-Z an agent suspends itself, for the shell above it to bring it back. Here that is the runner.
+    const SUSPEND: [&'static [u8]; 2] = [b"\x1a", b"\x1b[122;5u"];
+    const SUSPENDED: Duration = Duration::from_millis(500);
+    // An agent that has just started says it is ready before it takes any text, while it still draws.
+    const STILL: Duration = Duration::from_secs(1);
+    const LONGEST_DRAWING: Duration = Duration::from_secs(5);
+
+    pub fn new(
+        out: W,
+        size: Size,
+        is_in_herdr: bool,
+        roadmap: &str,
+        agent: watch::Sender<AgentState>,
+    ) -> Proxy<W> {
+        Proxy {
+            out,
+            screen: Screen::new(size, is_in_herdr),
+            status: Status::new(roadmap),
+            draft: Draft::default(),
+            message: None,
+            wrote_at: Instant::now(),
+            reported_at: Instant::now(),
+            agent,
+        }
+    }
+
+    // Until the agent ends. However that goes, the terminal is given back whole.
+    pub async fn run(
+        mut self,
+        command: Command,
+        keys: &mut UnboundedReceiver<Vec<u8>>,
+        sizes: UnboundedReceiver<Size>,
+        news: UnboundedReceiver<News>,
+    ) -> io::Result<ExitStatus> {
+        let entered = self.screen.enter();
+        self.show(&entered)?;
+
+        let ended = self.join(command, keys, sizes, news).await;
+
+        let left = self.screen.leave();
+        self.show(&left)?;
+        ended
+    }
+
+    async fn join(
+        &mut self,
+        command: Command,
+        keys: &mut UnboundedReceiver<Vec<u8>>,
+        mut sizes: UnboundedReceiver<Size>,
+        mut news: UnboundedReceiver<News>,
+    ) -> io::Result<ExitStatus> {
+        let (pty, pts) = pty_process::open().map_err(io::Error::other)?;
+        let inner = self.screen.inner();
+        pty.resize(pty_process::Size::new(inner.rows, inner.columns)).map_err(io::Error::other)?;
+        let mut child = command.spawn(pts).map_err(io::Error::other)?;
+        let (mut output, mut input) = pty.into_split();
+
+        let mut buffer = vec![0; 65536];
+        let mut to_agent: Vec<u8> = Vec::new();
+        let mut return_at: Option<Instant> = None;
+        let mut wake_at: Option<Instant> = None;
+
+        loop {
+            if return_at.is_none()
+                && let Some(typed) = self.type_message()
+            {
+                to_agent.extend(typed);
+                return_at = Some(Instant::now() + Self::BEFORE_RETURN);
+            }
+            self.draw()?;
+
+            tokio::select! {
+                read = output.read(&mut buffer) => match read {
+                    Ok(count @ 1..) => to_agent.extend(self.pass(&buffer[..count])?),
+                    Ok(_) | Err(_) => return child.wait().await,
+                },
+                ended = child.wait() => {
+                    // Its last words may still be on their way.
+                    while let Ok(Ok(count @ 1..)) =
+                        timeout(Self::TICK, output.read(&mut buffer)).await
+                    {
+                        self.pass(&buffer[..count])?;
+                    }
+                    return ended;
+                }
+                written = input.write(&to_agent), if !to_agent.is_empty() => match written {
+                    Ok(count) => drop(to_agent.drain(..count)),
+                    Err(_) => return child.wait().await,
+                },
+                // Keys wait while a node is being typed, or they would end up inside it.
+                Some(pressed) = keys.recv(), if return_at.is_none() => {
+                    if Self::SUSPEND.contains(&pressed.as_slice()) {
+                        wake_at = Some(Instant::now() + Self::SUSPENDED);
+                    }
+                    self.draft.note(&pressed);
+                    to_agent.extend(pressed);
+                }
+                Some(size) = sizes.recv() => {
+                    let resized = self.screen.resize(size);
+                    self.show(&resized)?;
+                    let inner = self.screen.inner();
+                    input
+                        .resize(pty_process::Size::new(inner.rows, inner.columns))
+                        .map_err(io::Error::other)?;
+                }
+                Some(news) = news.recv() => self.hear(news),
+                () = sleep_until(return_at.unwrap_or_else(Instant::now)), if return_at.is_some() => {
+                    to_agent.push(b'\r');
+                    return_at = None;
+                }
+                () = sleep_until(wake_at.unwrap_or_else(Instant::now)), if wake_at.is_some() => {
+                    Self::wake(&child);
+                    wake_at = None;
+                }
+                () = sleep(Self::TICK), if self.screen.is_due() || self.message.is_some() => {}
+            }
+        }
+    }
+
+    fn wake(child: &Child) {
+        let id = child.id().and_then(|id| i32::try_from(id).ok());
+        if let Some(id) = id.and_then(Pid::from_raw) {
+            let _ = kill_process_group(id, Signal::CONT);
+        }
+    }
+
+    // Answers what the agent is to be told in return.
+    fn pass(&mut self, output: &[u8]) -> io::Result<Vec<u8>> {
+        let passed = self.screen.pass(output);
+        self.show(&passed.shown)?;
+        self.wrote_at = Instant::now();
+        for state in passed.reported {
+            self.note_state(state);
+        }
+
+        Ok(passed.answered)
+    }
+
+    fn note_state(&mut self, state: AgentState) {
+        if state == self.status.agent {
+            return;
+        }
+        self.status.agent = state;
+        self.reported_at = Instant::now();
+        self.agent.send_replace(state);
+
+        if state == AgentState::Working {
+            self.message.take_if(|message| message.typed_at.is_some());
+        }
+    }
+
+    fn hear(&mut self, news: News) {
+        self.status.is_checking = matches!(news, News::Checking);
+        match news {
+            News::Checking => {}
+            News::Handed { label, message } => {
+                self.status.current = Some(label);
+                self.message = Some(Message {
+                    text: message,
+                    typed_at: None,
+                    tries: 0,
+                });
+            }
+            News::Checked { ready, has_current } => {
+                self.status.link = Link::Connected { ready };
+                if !has_current {
+                    self.status.current = None;
+                }
+            }
+            News::Lost { reason } => self.status.link = Link::Lost { reason },
+        }
+    }
+
+    // What to type now, once the agent is ready and nobody is in the middle of a line.
+    fn type_message(&mut self) -> Option<Vec<u8>> {
+        self.status.handover = match &self.message {
+            None => Handover::Done,
+            Some(_) if !self.draft.is_empty() => Handover::HeldByDraft,
+            Some(message) if message.has_failed() => Handover::Failed,
+            Some(_) => Handover::Coming,
+        };
+        let is_still = self.wrote_at.elapsed() >= Self::STILL
+            || self.reported_at.elapsed() >= Self::LONGEST_DRAWING;
+        if self.status.agent != AgentState::Ready || !self.draft.is_empty() || !is_still {
+            return None;
+        }
+
+        let message = self.message.as_mut()?;
+        if message.tries == Message::MOST_TRIES || message.was_just_typed() {
+            return None;
+        }
+        message.typed_at = Some(Instant::now());
+        message.tries += 1;
+        let clean = message.text.trim().chars().filter(|character| {
+            !character.is_control() || *character == '\n' || *character == '\t'
+        });
+        if self.screen.takes_pastes() {
+            let clean: String = clean.collect();
+            return Some(format!("\x1b[200~{clean}\x1b[201~").into_bytes());
+        }
+
+        // Without pastes, each line end would send what came before it.
+        let one_line: String =
+            clean.map(|character| if character == '\n' { ' ' } else { character }).collect();
+        Some(one_line.into_bytes())
+    }
+
+    fn draw(&mut self) -> io::Result<()> {
+        self.screen.set_line(self.status.to_string());
+        let drawn = self.screen.draw(std::time::Instant::now());
+
+        self.show(&drawn)
+    }
+
+    fn show(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+
+        self.out.write_all(bytes)?;
+        self.out.flush()
+    }
+}

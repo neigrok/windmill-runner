@@ -1,79 +1,55 @@
-pub mod claude;
-pub mod config;
+pub mod credentials;
 pub mod domain;
-pub mod errand_store;
-pub mod herdr;
+pub mod feeder;
+pub mod login;
+pub mod oauth;
+pub mod places;
 pub mod roadmaps;
-pub mod runner;
-pub mod terminals;
+pub mod shell;
+pub mod sign_in;
+pub mod terminal;
 pub mod windmill;
-pub mod worktrees;
 
+use std::env;
 use std::error::Error;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tokio::signal::unix::{SignalKind, signal};
-use tokio_util::sync::CancellationToken;
-
-use crate::claude::ClaudeCode;
-use crate::config::Config;
-use crate::errand_store::ErrandStore;
-use crate::herdr::Herdr;
-use crate::runner::Runner;
+use crate::credentials::CredentialStore;
+use crate::places::Places;
+use crate::shell::Shell;
+use crate::sign_in::SignIn;
+use crate::terminal::tty;
 use crate::windmill::Windmill;
-use crate::worktrees::Worktrees;
 
-const EVERY: Duration = Duration::from_secs(30);
+const WINDMILL: &str = "https://windmill.works/mcp";
+const PATIENCE: Duration = Duration::from_secs(30);
 
 pub async fn run() -> Result<(), Box<dyn Error>> {
-    let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        return Err("usage: windmill-runner <config.json>".into());
-    };
-    let config = Config::read(&path)?;
-    let own_folder = config.workspace.join(config.tree.as_str());
+    if env::args_os().len() > 1 {
+        return Err("it takes no arguments. Start `windmill-runner`, then type `help`".into());
+    }
 
-    let errands = ErrandStore::new(&own_folder.join("errands"))?;
-    let worktrees_folder = own_folder.join("worktrees");
-    let worktrees =
-        Worktrees::new(&config.repository, &worktrees_folder, config.tree.clone()).await?;
-
-    let http = reqwest::Client::builder().timeout(EVERY).build()?;
-    let windmill = Windmill::new(http, &config.endpoint, config.key, config.tree.clone());
-    let herdr = Herdr::new(&config.herdr, config.tree.clone());
-    let claude = ClaudeCode {
-        program: config.claude,
-        model: config.model,
-        settings: config.settings,
-        permissions: config.permissions,
-        endpoint: config.endpoint,
-        key_command: config.key_command,
+    let data = match env::var_os("XDG_DATA_HOME").filter(|folder| !folder.is_empty()) {
+        Some(folder) => PathBuf::from(folder),
+        None => env::home_dir().ok_or("the home folder is unknown")?.join(".local/share"),
     };
-    let mut runner = Runner::new(
-        windmill,
-        herdr,
-        worktrees,
-        errands,
-        claude,
-        config.tree,
-        config.kind,
+    let own_folder = data.join("windmill-runner");
+    let endpoint = env::var("WINDMILL_ENDPOINT").unwrap_or_else(|_| WINDMILL.to_owned());
+
+    let http = reqwest::Client::builder().timeout(PATIENCE).build()?;
+    let credentials = CredentialStore::new(&own_folder.join("credentials.json"));
+    let sign_in = SignIn::new(http.clone(), &endpoint, credentials.clone());
+    let shell = Shell::new(
+        http.clone(),
+        &endpoint,
+        credentials,
+        Windmill::new(http, &endpoint, sign_in),
+        Places::new(&own_folder.join("places.json")),
+        env::current_dir()?,
+        tty::read_keys(),
     );
 
-    // Ctrl-C, a stop and a closed terminal end the runner alone. The next start finds its sessions.
-    let stop = CancellationToken::new();
-    let mut interrupted = signal(SignalKind::interrupt())?;
-    let mut terminated = signal(SignalKind::terminate())?;
-    let mut hung_up = signal(SignalKind::hangup())?;
-    let stopped = stop.clone();
-    tokio::spawn(async move {
-        tokio::select! {
-            _ = interrupted.recv() => {}
-            _ = terminated.recv() => {}
-            _ = hung_up.recv() => {}
-        }
-        stopped.cancel();
-    });
-
-    runner.run(EVERY, &stop).await?;
+    shell.run().await?;
     Ok(())
 }
