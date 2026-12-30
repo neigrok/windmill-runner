@@ -22,7 +22,7 @@ enum Uncounted {
 
 impl Draft {
     // An agent says at once that it works on what was sent. Later it has woken by itself.
-    const WORKS_WITHIN: Duration = Duration::from_secs(2);
+    const WORKS_WITHIN: Duration = Duration::from_secs(10);
 
     pub fn is_empty(&self) -> bool {
         self.letters == 0
@@ -57,6 +57,7 @@ impl Draft {
             match key {
                 Key::Letter(_) => self.letters += 1,
                 Key::Erase => self.letters = self.letters.saturating_sub(1),
+                Key::Enter if self.is_empty() && self.uncounted == Uncounted::Nothing => {}
                 Key::Enter => {
                     self.letters = 0;
                     // Typed text waits for an agent that works already, and no new work shows that it was sent.
@@ -121,7 +122,7 @@ mod tests {
         assert_eq!(may_hold_text_after(b"\x1b[27u\x1b[27u\r"), (true, false));
 
         assert_eq!(may_hold_text_after(b"fix it\r"), (true, false));
-        assert_eq!(may_hold_text_after(b"\x1b[5~a\x7f"), (false, false));
+        assert_eq!(may_hold_text_after(b"\x1b[5~a\x7f\r"), (false, false));
     }
 
     #[test]

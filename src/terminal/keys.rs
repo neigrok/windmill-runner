@@ -1,4 +1,5 @@
 use std::mem;
+use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
 use crate::terminal::scanner::{Piece, Scanner};
@@ -54,6 +55,9 @@ impl KeyReader {
     const CTRL: u32 = 4;
     // Caps Lock and Num Lock.
     const LOCKS: u32 = 64 | 128;
+    const KEYPAD_ENTER: u32 = 57414;
+    // Where the keypad and the function keys are.
+    const WITHOUT_CHARACTER: RangeInclusive<u32> = 0xe000..=0xf8ff;
 
     // Whether it may be a key, or a sequence that was cut. Only time tells them apart.
     pub fn holds_key(&self) -> bool {
@@ -74,7 +78,9 @@ impl KeyReader {
 
     pub fn read(&mut self, pressed: &[u8]) -> Vec<Key> {
         // The rest of a cut sequence can be late on a slow line. Nobody types it as one piece.
-        let is_rest = matches!(pressed, [b'[' | b'O', _, ..]);
+        let is_rest = matches!(pressed, [b'[' | b'O', _, ..])
+            || pressed.ends_with(b"\x07")
+            || pressed.ends_with(b"\x1b\\");
         let late_key = if is_rest { None } else { self.take_late_key() };
         let mut keys = Vec::from_iter(late_key);
         self.read_at = Some(Instant::now());
@@ -151,6 +157,8 @@ impl KeyReader {
                 };
 
                 let character = match modifiers & !Self::LOCKS {
+                    0 if code == Self::KEYPAD_ENTER => Some('\r'),
+                    0 if Self::WITHOUT_CHARACTER.contains(&code) => None,
                     0 => char::from_u32(code),
                     Self::CTRL => char::from_u32(code & 0x1f),
                     _ => None,
@@ -207,6 +215,10 @@ mod tests {
             read("\x1b[99;69u\x1b[99;133u\x1b[99;5:1u"),
             [Key::Interrupt; 3]
         );
+        assert_eq!(
+            read("\x1b[57414;129u\x1b[57421;129u"),
+            [Key::Enter, Key::Other]
+        );
         assert_eq!(read("\x1b[97;1:3u\x1b[1;1:3A\x1b[97;3u"), [Key::Other]);
 
         let mouse_and_focus = "\x1b[<35;10;5M\x1b[<0;10;5m\x1b[I\x1b[O";
@@ -236,6 +248,14 @@ mod tests {
         assert_eq!(reader.read(b"\x1b"), []);
         thread::sleep(KeyReader::ALONE);
         assert_eq!(reader.read(b"[A"), [Key::Up]);
+
+        // An answer, cut behind its first byte and behind its second.
+        assert_eq!(reader.read(b"\x1b"), []);
+        thread::sleep(KeyReader::ALONE);
+        assert_eq!(reader.read(b"]11;rgb:0/0/0\x1b\\"), []);
+        assert_eq!(reader.read(b"\x1b]"), []);
+        thread::sleep(KeyReader::ALONE);
+        assert_eq!(reader.read(b"11;rgb:0/0/0\x07"), []);
 
         // The end of a paste, even in three parts.
         assert_eq!(reader.read(b"\x1b[200~a\x1b"), [Key::Letter('a')]);
