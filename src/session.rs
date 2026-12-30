@@ -7,7 +7,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::watch;
 use tokio::task::LocalSet;
 
-use crate::domain::feed::AgentState;
+use crate::domain::agent::AgentState;
 use crate::feeder::Feeder;
 use crate::places::Place;
 use crate::terminal::proxy::Proxy;

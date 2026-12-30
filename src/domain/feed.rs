@@ -1,25 +1,33 @@
 use crate::domain::roadmap::{KindLabel, NodeId, Roadmap, Standing};
 
-// What the agent last said of itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AgentState {
-    #[default]
-    Unheard,
-    Working,
-    Ready,
-    Blocked,
-}
-
+// The node to hand over, by what the agent's conversation holds of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Handout {
-    New(NodeId),
+    // The agent has just started. A person may have prepared or resumed its conversation.
+    First(NodeId),
+    // Another node was handed over before it.
+    Next(NodeId),
+    // It was itself the last one handed over, so the agent remembers it.
     Again(NodeId),
+    // The agent had it before, and another node since.
+    Returned(NodeId),
 }
 
 impl Handout {
     pub fn node(&self) -> &NodeId {
         match self {
-            Handout::New(node) | Handout::Again(node) => node,
+            Handout::First(node)
+            | Handout::Next(node)
+            | Handout::Again(node)
+            | Handout::Returned(node) => node,
+        }
+    }
+
+    // Whether the conversation is about another node, and would only be in the way.
+    pub fn needs_fresh_conversation(&self) -> bool {
+        match self {
+            Handout::First(_) | Handout::Again(_) => false,
+            Handout::Next(_) | Handout::Returned(_) => true,
         }
     }
 }
@@ -36,6 +44,8 @@ struct Current {
 pub struct Feed {
     current: Option<Current>,
     waiting: Vec<NodeId>,
+    // The one handed over last, also when it is done or waits.
+    last: Option<NodeId>,
 }
 
 impl Feed {
@@ -61,15 +71,20 @@ impl Feed {
 
         let held: Vec<&NodeId> = self.waiting.iter().collect();
         let node = roadmap.next_node(kind, &held)?.clone();
-        match self.waiting.contains(&node) {
-            true => Some(Handout::Again(node)),
-            false => Some(Handout::New(node)),
-        }
+        let handout = match &self.last {
+            None => Handout::First(node),
+            Some(last) if *last == node => Handout::Again(node),
+            Some(_) if self.waiting.contains(&node) => Handout::Returned(node),
+            Some(_) => Handout::Next(node),
+        };
+
+        Some(handout)
     }
 
-    pub fn take(&mut self, handout: Handout, roadmap: &Roadmap) {
-        let (Handout::New(node) | Handout::Again(node)) = handout;
+    pub fn take(&mut self, handout: &Handout, roadmap: &Roadmap) {
+        let node = handout.node().clone();
         self.waiting.retain(|waiting| *waiting != node);
+        self.last = Some(node.clone());
         self.current = Some(Current {
             prerequisites: roadmap.prerequisites(&node).to_vec(),
             node,
@@ -110,13 +125,13 @@ mod tests {
 
         assert_eq!(
             feed.next(&start, &developer),
-            Some(Handout::New(node("one")))
+            Some(Handout::First(node("one")))
         );
-        feed.take(Handout::New(node("one")), &start);
+        feed.take(&Handout::First(node("one")), &start);
         assert_eq!(feed.next(&start, &developer), None);
         assert_eq!(
             feed.next(&later, &developer),
-            Some(Handout::New(node("two")))
+            Some(Handout::Next(node("two")))
         );
     }
 
@@ -125,7 +140,7 @@ mod tests {
         let developer = KindLabel::new("Developer").unwrap();
         let mut feed = Feed::default();
         let start = roadmap(&[("asks", NodeState::Available)]);
-        feed.take(Handout::New(node("asks")), &start);
+        feed.take(&Handout::First(node("asks")), &start);
         let asked = roadmap(&[("new", NodeState::Available), ("asks", NodeState::Locked)]);
         let answered = roadmap(&[
             ("new", NodeState::Complete),
@@ -134,14 +149,43 @@ mod tests {
         ]);
 
         let meanwhile = feed.next(&asked, &developer).unwrap();
-        assert_eq!(meanwhile, Handout::New(node("new")));
-        feed.take(meanwhile, &asked);
+        assert_eq!(meanwhile, Handout::Next(node("new")));
+        feed.take(&meanwhile, &asked);
         let back = feed.next(&answered, &developer).unwrap();
-        assert_eq!(back, Handout::Again(node("asks")));
-        feed.take(back, &answered);
+        assert_eq!(back, Handout::Returned(node("asks")));
+        feed.take(&back, &answered);
         assert_eq!(
             (feed.current(), feed.waiting.len()),
             (Some(&node("asks")), 0)
+        );
+    }
+
+    #[test]
+    fn a_node_that_waited_with_nothing_in_between_is_still_remembered() {
+        let developer = KindLabel::new("Developer").unwrap();
+        let mut feed = Feed::default();
+        let start = roadmap(&[("asks", NodeState::Available)]);
+        feed.take(&Handout::First(node("asks")), &start);
+
+        let while_asked = feed.next(&roadmap(&[("asks", NodeState::Locked)]), &developer);
+        let once_answered = feed.next(&start, &developer);
+
+        assert_eq!(while_asked, None);
+        assert_eq!(once_answered, Some(Handout::Again(node("asks"))));
+    }
+
+    #[test]
+    fn only_a_conversation_about_another_node_is_cleared() {
+        let handouts = [
+            Handout::First(node("one")),
+            Handout::Next(node("two")),
+            Handout::Again(node("two")),
+            Handout::Returned(node("one")),
+        ];
+
+        assert_eq!(
+            handouts.map(|handout| handout.needs_fresh_conversation()),
+            [false, true, false, true]
         );
     }
 
@@ -157,11 +201,11 @@ mod tests {
             ("new", NodeState::Available),
             ("asks after question", NodeState::Available),
         ]);
-        feed.take(Handout::New(node("asks")), &start);
+        feed.take(&Handout::First(node("asks")), &start);
 
         let back = feed.next(&answered, &developer).unwrap();
         assert_eq!(back, Handout::Again(node("asks")));
-        feed.take(back, &answered);
+        feed.take(&back, &answered);
         assert_eq!(feed.next(&answered, &developer), None);
     }
 
@@ -170,10 +214,10 @@ mod tests {
         let developer = KindLabel::new("Developer").unwrap();
         let mut feed = Feed::default();
         let start = roadmap(&[("last", NodeState::Available)]);
-        feed.take(Handout::New(node("last")), &start);
+        feed.take(&Handout::First(node("last")), &start);
 
         let next = feed.next(&roadmap(&[("last", NodeState::Complete)]), &developer);
 
-        assert_eq!((next, feed), (None, Feed::default()));
+        assert_eq!((next, feed.current()), (None, None));
     }
 }

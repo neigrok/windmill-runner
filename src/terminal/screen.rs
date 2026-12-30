@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use unicode_width::UnicodeWidthChar;
 
-use crate::domain::feed::AgentState;
+use crate::domain::agent::{AgentState, App, Report};
 use crate::terminal::scanner::{Piece, Scanner};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +33,7 @@ pub fn cut(line: &str, columns: usize) -> String {
 pub struct Passed {
     pub shown: Vec<u8>,
     pub answered: Vec<u8>,
-    pub reported: Vec<AgentState>,
+    pub reported: Vec<Report>,
 }
 
 // The agent's output on its way to the terminal. It goes through as it is, and only the last row is kept back.
@@ -85,8 +86,20 @@ impl Screen {
         self.is_due && self.has_line()
     }
 
-    pub fn takes_pastes(&self) -> bool {
-        self.takes_pastes
+    // What to type for the agent to take the text as one piece.
+    pub fn paste(&self, text: &str) -> Vec<u8> {
+        let clean = text.trim().chars().filter(|character| {
+            !character.is_control() || *character == '\n' || *character == '\t'
+        });
+        if self.takes_pastes {
+            let clean: String = clean.collect();
+            return format!("\x1b[200~{clean}\x1b[201~").into_bytes();
+        }
+
+        // Without pastes, each line end would send what came before it.
+        let one_line: String =
+            clean.map(|character| if character == '\n' { ' ' } else { character }).collect();
+        one_line.into_bytes()
     }
 
     // The new line leaves the last row free wherever the cursor stood.
@@ -261,23 +274,27 @@ impl Screen {
     }
 
     // `state=idle:app=opencode`. One with an `id` speaks of a single conversation, not of the agent.
-    fn read_report(report: &[u8]) -> Option<AgentState> {
+    fn read_report(report: &[u8]) -> Option<Report> {
         let report = String::from_utf8_lossy(report);
-        let mut fields = report
+        let fields: HashMap<&str, &str> = report
             .trim_end_matches(['\x07', '\x1b', '\\'])
             .split(':')
-            .filter_map(|field| field.split_once('='));
-        if fields.clone().any(|(name, _)| name == "id") {
+            .filter_map(|field| field.split_once('='))
+            .collect();
+        if fields.contains_key("id") {
             return None;
         }
 
-        match fields.find(|(name, _)| *name == "state")?.1 {
-            "idle" | "done" => Some(AgentState::Ready),
-            "working" => Some(AgentState::Working),
-            "blocked" | "error" => Some(AgentState::Blocked),
-            "clear" => Some(AgentState::Unheard),
-            _ => None,
-        }
+        let state = match *fields.get("state")? {
+            "idle" | "done" => AgentState::Ready,
+            "working" => AgentState::Working,
+            "blocked" | "error" => AgentState::Blocked,
+            "clear" => AgentState::Unheard,
+            _ => return None,
+        };
+        let app = fields.get("app").map_or(App::Other, |name| App::new(name));
+
+        Some(Report { app, state })
     }
 }
 
@@ -365,15 +382,21 @@ mod tests {
 
     #[test]
     fn reports_are_read_and_passed_on() {
-        let sent =
-            b"\x1b]7501;state=working:app=claude-code\x1b\\\x1b]7501;state=idle:id=ses_1\x1b\\";
+        let sent = b"\x1b]7501;state=working:app=claude-code\x1b\\\x1b]7501;state=idle:id=ses_1\x1b\\\
+            \x1b]7501;state=idle:app=opencode\x07\x1b]7501;state=blocked:app=agent\x07\x1b]7501;state=clear\x07";
+        let report = |app: App, state: AgentState| Report { app, state };
 
         let passed = Screen::new(SIZE, false).pass(sent);
 
         let expected = Passed {
             shown: sent.to_vec(),
             answered: vec![],
-            reported: vec![AgentState::Working],
+            reported: vec![
+                report(App::ClaudeCode, AgentState::Working),
+                report(App::OpenCode, AgentState::Ready),
+                report(App::Other, AgentState::Blocked),
+                report(App::Other, AgentState::Unheard),
+            ],
         };
         assert_eq!(passed, expected);
     }

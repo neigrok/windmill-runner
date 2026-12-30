@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::domain::feed::AgentState;
+use crate::domain::agent::AgentState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
