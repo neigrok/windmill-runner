@@ -1,11 +1,11 @@
-use std::time::Duration;
+use std::time::{self, Duration};
 
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 use crate::domain::agent::{Agent, AgentState};
-use crate::domain::feed::Feed;
+use crate::domain::feed::{Feed, Handout};
 use crate::domain::roadmap::{KindLabel, NodeId, TreeId};
 use crate::roadmaps::{Roadmaps, RoadmapsError};
 
@@ -15,6 +15,10 @@ pub enum News {
     Handed {
         node: NodeId,
         label: String,
+        message: String,
+    },
+    // The agent's own node again. What happens before it is typed can make it needless.
+    Reminder {
         message: String,
     },
     Checked {
@@ -81,17 +85,26 @@ impl<R: Roadmaps> Feeder<R> {
     ) -> Result<(), RoadmapsError> {
         let roadmap = self.roadmaps.read_roadmap(&self.tree).await?;
 
+        let now = time::Instant::now();
         if agent.state() == AgentState::Ready
-            && let Some(handout) = self.feed.next(&roadmap, &self.kind, agent)
+            && let Some(handout) = self.feed.next(&roadmap, &self.kind, agent, now)
         {
-            let node = handout.node().clone();
-            let brief = self.roadmaps.read_brief(&self.tree, &node).await?;
-            self.feed.take(node.clone(), &roadmap);
-            let _ = news.send(News::Handed {
-                node,
-                label: brief.label().to_owned(),
-                message: brief.message(&handout),
-            });
+            let brief = self.roadmaps.read_brief(&self.tree, handout.node()).await?;
+            let message = brief.message(&handout);
+
+            match handout {
+                Handout::Reminder(_) => {
+                    let _ = news.send(News::Reminder { message });
+                }
+                Handout::New(node) | Handout::Again(node) | Handout::Forgotten(node) => {
+                    self.feed.take(node.clone(), &roadmap);
+                    let _ = news.send(News::Handed {
+                        node,
+                        label: brief.label().to_owned(),
+                        message,
+                    });
+                }
+            }
         }
 
         let _ = news.send(News::Checked {

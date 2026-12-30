@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 use std::process::ExitStatus;
-use std::time::Duration;
+use std::time::{self, Duration};
 
 use pty_process::Command;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -46,6 +46,7 @@ pub struct Proxy<W> {
     status: Status,
     draft: Draft,
     message: Option<Message>,
+    reminder: Option<String>,
     // The command for a fresh conversation, once it was typed and until a node is.
     command: Option<&'static str>,
     // Since when the agent has written nothing, and when it last got something new to draw: a state or a return.
@@ -80,6 +81,7 @@ impl<W: Write> Proxy<W> {
             status: Status::new(roadmap),
             draft: Draft::default(),
             message: None,
+            reminder: None,
             command: None,
             quiet_since: Instant::now(),
             stirred_at: Instant::now(),
@@ -153,7 +155,13 @@ impl<W: Write> Proxy<W> {
                     if Self::SUSPEND.contains(&pressed.as_slice()) {
                         wake_at = Some(Instant::now() + Self::SUSPENDED);
                     }
-                    self.draft.note(&pressed);
+                    if self.draft.note(&pressed, self.status.agent) {
+                        self.agent.send_if_modified(|agent| {
+                            agent.attend(time::Instant::now());
+                            // The feeder sees it at its next look, and need not look for it.
+                            false
+                        });
+                    }
                     to_agent.extend(pressed);
                 }
                 Ok(()) = person.size.changed() => {
@@ -169,6 +177,7 @@ impl<W: Write> Proxy<W> {
                 () = sleep_until(return_at.unwrap_or_else(Instant::now)), if return_at.is_some() => {
                     to_agent.push(b'\r');
                     return_at = None;
+                    self.draft.clear();
                     self.quiet_since = Instant::now();
                     self.stirred_at = Instant::now();
                 }
@@ -201,16 +210,17 @@ impl<W: Write> Proxy<W> {
     }
 
     fn note_report(&mut self, report: Report) {
-        if !self.agent.send_if_modified(|agent| agent.hear(report)) {
+        if !self.agent.send_if_modified(|agent| agent.hear(report, time::Instant::now())) {
             return;
         }
         self.status.agent = report.state;
         self.stirred_at = Instant::now();
 
-        if report.state == AgentState::Working
-            && let Some(message) = self.message.take_if(|message| message.typed_at.is_some())
-        {
-            self.agent.send_modify(|agent| agent.start(message.node));
+        if report.state == AgentState::Working {
+            self.draft.note_work(time::Instant::now());
+            if let Some(message) = self.message.take_if(|message| message.typed_at.is_some()) {
+                self.agent.send_modify(|agent| agent.start(message.node));
+            }
         }
     }
 
@@ -231,6 +241,12 @@ impl<W: Write> Proxy<W> {
                     tries: 0,
                 });
             }
+            // The person or the agent may have moved since the roadmap was read.
+            News::Reminder { message } => {
+                let is_needed = self.agent.borrow().needs_reminder(time::Instant::now());
+                let is_free = self.message.is_none() && !self.draft.may_hold_text();
+                self.reminder = (is_needed && is_free).then_some(message);
+            }
             News::Checked { ready, has_current } => {
                 self.status.link = Link::Connected { ready };
                 if !has_current {
@@ -243,6 +259,12 @@ impl<W: Write> Proxy<W> {
 
     // What to type now, once the agent is ready and nobody is in the middle of a line.
     fn type_message(&mut self) -> Option<Vec<u8>> {
+        // Typed as soon as it comes and never again, so nothing can make it needless any more.
+        if let Some(reminder) = self.reminder.take() {
+            self.agent.send_modify(Agent::remind);
+            return Some(self.screen.paste(&reminder));
+        }
+
         self.status.handover = match &self.message {
             None => Handover::Done,
             Some(_) if !self.draft.is_empty() => Handover::HeldByDraft,

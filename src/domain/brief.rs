@@ -71,6 +71,16 @@ stopped, because you may come back to it without your memory of it.
                      stopped.\n"
                 );
             }
+            Handout::Reminder(_) => {
+                return format!(
+                    "Your node `{node}` in the roadmap `{tree}`, {label}, is still open, and you have stopped. If there \
+                     is work left on it, carry on. Otherwise one of these is so:\n\
+                     - It is done: mark it complete.\n\
+                     - You need the owner: put a node of theirs with your question in front of it.\n\
+                     - You are waiting for something that will wake you, such as a build, or you are talking with a \
+                     person: end your turn, nothing else is needed.\n"
+                );
+            }
             Handout::New(_) => "",
             Handout::Forgotten(_) => {
                 "It was worked before, in another conversation. What was done and what was answered is written on it \
@@ -134,6 +144,23 @@ mod tests {
              turn: you are told when yours can be worked again. Before you end it, write on your node what is done \
              and where you\n\
              stopped, because you may come back to it without your memory of it.\n"
+        );
+    }
+
+    #[test]
+    fn a_reminder_names_the_open_node_and_the_ways_on() {
+        let node = NodeId::new("big-task").unwrap();
+        let tree = TreeId::new("t_0000000000000001").unwrap();
+        let brief = Brief::new(tree, node.clone(), "Big task", "Do the big task.", vec![]);
+
+        assert_eq!(
+            brief.message(&Handout::Reminder(node)),
+            "Your node `big-task` in the roadmap `t_0000000000000001`, Big task, is still open, and you have stopped. \
+             If there is work left on it, carry on. Otherwise one of these is so:\n\
+             - It is done: mark it complete.\n\
+             - You need the owner: put a node of theirs with your question in front of it.\n\
+             - You are waiting for something that will wake you, such as a build, or you are talking with a person: \
+             end your turn, nothing else is needed.\n"
         );
     }
 

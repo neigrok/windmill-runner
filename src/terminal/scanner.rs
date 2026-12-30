@@ -37,16 +37,18 @@ impl Scanner {
         self.place == Place::Text && self.lacking == 0
     }
 
-    // The escape key, or the start of a sequence that is still on its way.
-    pub fn holds_escape(&self) -> bool {
-        self.held == [Self::ESCAPE]
+    // An escape, alone or with a letter that also starts a string: a key, or a sequence that is still on its way.
+    pub fn holds_key(&self) -> bool {
+        self.held == [Self::ESCAPE] || (self.place == Place::String && self.held.len() == 2)
     }
 
-    pub fn drop_escape(&mut self) {
-        if self.holds_escape() {
-            self.held.clear();
-            self.place = Place::Text;
+    pub fn take_key(&mut self) -> Vec<u8> {
+        if !self.holds_key() {
+            return Vec::new();
         }
+
+        self.place = Place::Text;
+        mem::take(&mut self.held)
     }
 
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<Piece> {

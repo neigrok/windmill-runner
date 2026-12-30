@@ -96,7 +96,9 @@ When the agent ends you are back in the menu.
 - When it is done, the runner starts a fresh conversation and types the next node into it.
 - When it needs you, write the answer on your node in Windmill and complete it. The agent is told that its node can be
   worked again, and gets other nodes meanwhile.
-- When it stops and has done neither, nothing is typed. You may be talking to it.
+- When it stops and has done neither, you may be talking to it, so nothing is typed. Once nobody has pressed a key for 10
+  minutes it is reminded that its node is still open. That happens once for each time it gets a node, and not
+  while a text of yours may stand unsent in its input.
 - You can type to the agent at any time. The runner never types into text you have not sent yet.
 
 It looks at the roadmap every 30 seconds, and at once when the agent gets ready.
@@ -134,7 +136,7 @@ is, and gets every node in one conversation.
 | `did not start on it` | the node was typed in three times and the agent did not begin. It may be signed out, or its provider refused it |
 | `waits until you send your text` | you have typed something and not sent it |
 | `waits for you` | the agent asks you something, such as a permission |
-| `stopped, its node is still open` | the agent ended its turn without completing the node. Tell it how to go on |
+| `stopped, its node is still open` | the agent ended its turn without completing the node. It is reminded once, after 10 minutes without a key of yours. If it stops again, tell it how to go on |
 
 In a narrow window the titles are shortened, the roadmap's first. What the agent does stays.
 

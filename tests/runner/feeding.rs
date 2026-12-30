@@ -57,7 +57,13 @@ impl Roadmaps for FolderRoadmap {
         ))
     }
 
+    // It takes as long as a file `slow` is there, and says so with a file `reading`.
     async fn read_brief(&self, tree: &TreeId, node: &NodeId) -> Result<Brief, RoadmapsError> {
+        while self.0.join("slow").exists() {
+            fs::write(self.0.join("reading"), "").unwrap();
+            sleep(Duration::from_millis(5)).await;
+        }
+
         let label = format!("Task {}", node.as_str());
 
         Ok(Brief::new(
@@ -105,6 +111,18 @@ async fn run<P>(
 where
     P: Future<Output = ()>,
 {
+    run_reminded(Duration::from_mins(10), folder, script, person).await
+}
+
+async fn run_reminded<P>(
+    remind_after: Duration,
+    folder: &Path,
+    script: &str,
+    person: impl FnOnce(Shown, UnboundedSender<Vec<u8>>, watch::Sender<Size>) -> P,
+) -> (ExitStatus, String)
+where
+    P: Future<Output = ()>,
+{
     let shown = Shown::default();
     let size = Size {
         rows: 24,
@@ -118,7 +136,7 @@ where
     };
 
     let (news_sender, news) = unbounded_channel();
-    let (agent, agent_seen) = watch::channel(Agent::default());
+    let (agent, agent_seen) = watch::channel(Agent::new(remind_after));
     let feeder = Feeder::new(
         FolderRoadmap(folder.to_owned()),
         TreeId::new("t_1").unwrap(),
@@ -271,6 +289,75 @@ async fn a_node_waits_until_the_person_has_sent_their_own_text() {
     assert_eq!(
         fs::read_to_string(folder.path().join("heard")).unwrap(),
         "my own words\n\u{1b}[200~Your node is `one` in the roadmap `t_1`: Task one\n"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_stops_with_its_node_open_is_reminded_once_and_goes_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = [
+        READY,
+        r#"app=claude-code; took=0; ready
+        while read -r line; do
+            working
+            printf '%s\n' "$line" | cut -c1-60 >> heard
+            took=$((took + 1))
+            case $took in
+                2) (sleep 1; touch one.done) &;;
+                4) exit;;
+            esac
+            ready
+        done"#,
+    ];
+
+    // Ctrl-R can bring back an old text, and the runner's own return sends whatever stood there.
+    let after = Duration::from_millis(200);
+    let person = async |_: Shown, keys: UnboundedSender<Vec<u8>>, _sizes| {
+        keys.send(b"\x12".to_vec()).unwrap();
+    };
+    let (_, shown) = run_reminded(after, folder.path(), &script.concat(), person).await;
+
+    // It stops again after the reminder and is told nothing for a second, until its node is done.
+    assert_eq!(
+        fs::read_to_string(folder.path().join("heard")).unwrap(),
+        "Your node is `one` in the roadmap `t_1`: Task one  Do it.  #\n\
+         Your node `one` in the roadmap `t_1`, Task one, is still ope\n\
+         /clear\n\
+         Your node is `two` in the roadmap `t_1`: Task two  Do it.  #\n"
+    );
+    assert!(shown.contains("Task one · stopped, its node is still open"));
+}
+
+#[tokio::test]
+async fn a_reminder_is_dropped_when_a_person_writes_before_it_is_typed() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    let script = [
+        READY,
+        r#"ready
+        read -r line; working; printf '%s\n' "$line" | cut -c1-18 >> heard; touch slow; ready
+        read -r line; printf '%s\n' "$line" | cut -c1-18 >> heard; rm slow; sleep 0.5
+        working; touch one.done; ready
+        read -r line; printf '%s\n' "$line" | cut -c1-18 >> heard"#,
+    ];
+    let person = async |_: Shown, keys: UnboundedSender<Vec<u8>>, _sizes| {
+        while !path("reading").exists() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        keys.send(b"my own words\r".to_vec()).unwrap();
+    };
+
+    run_reminded(
+        Duration::from_secs(1),
+        folder.path(),
+        &script.concat(),
+        person,
+    )
+    .await;
+
+    assert_eq!(
+        fs::read_to_string(path("heard")).unwrap(),
+        "Your node is `one`\nmy own words\nYour node is `two`\n"
     );
 }
 

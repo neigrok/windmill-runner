@@ -23,6 +23,7 @@ pub struct Session {
 
 impl Session {
     const EVERY: Duration = Duration::from_secs(30);
+    const REMIND_AFTER: Duration = Duration::from_mins(10);
 
     pub fn new(windmill: Windmill, place: &Place, command: &str) -> Session {
         Session {
@@ -37,7 +38,7 @@ impl Session {
         let is_in_herdr = env::var_os("HC_TERMINAL_ID").is_some();
         let size = *person.size.borrow_and_update();
 
-        let (agent, agent_seen) = watch::channel(Agent::default());
+        let (agent, agent_seen) = watch::channel(Agent::new(Self::REMIND_AFTER));
         let (news_sender, news) = unbounded_channel();
         let feeder = Feeder::new(self.windmill, self.place.tree, self.place.kind, Self::EVERY);
         let proxy = Proxy::new(io::stdout(), size, is_in_herdr, &self.place.title, agent);
