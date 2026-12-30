@@ -38,6 +38,22 @@ impl TreeId {
         SafeId::new(value).map(TreeId)
     }
 
+    // The id as Windmill makes it, alone or in a roadmap's address.
+    pub fn find_in(text: &str) -> Option<TreeId> {
+        let is_between = |character: char| !character.is_ascii_alphanumeric() && character != '_';
+        let mut words = text.split(is_between);
+
+        words.find_map(|word| {
+            let digits = word.strip_prefix("t_")?;
+            let is_hex = digits.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'));
+            if !is_hex || digits.len() != 16 {
+                return None;
+            }
+
+            TreeId::new(word).ok()
+        })
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0.0
     }
@@ -195,6 +211,28 @@ impl Roadmap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_roadmaps_id_is_found_alone_and_in_every_address_windmill_gives_it() {
+        let find = |text: &str| TreeId::find_in(text).map(|tree| tree.as_str().to_owned());
+        let id = Some("t_00000000000000aa".to_owned());
+
+        assert_eq!(find(" t_00000000000000aa "), id);
+        assert_eq!(find("https://example.com/#/app/t_00000000000000aa"), id);
+        assert_eq!(
+            find("https://example.com/t/t_00000000000000aa#?step=big-task"),
+            id
+        );
+        assert_eq!(
+            find("https://example.com/#/app/t_00000000000000aa/coach?step=t_00000000000000bb"),
+            id
+        );
+
+        assert_eq!(find("t_00000000000000a"), None);
+        assert_eq!(find("t_00000000000000aaa"), None);
+        assert_eq!(find("t_shirts_and_trainers"), None);
+        assert_eq!(find("https://example.com/#/app/roadmaps"), None);
+    }
 
     fn node(id: &str, kind: &str, state: NodeState) -> Node {
         Node::new(

@@ -9,11 +9,24 @@ pub struct Row {
     pub detail: String,
 }
 
+// Whether the rows can be searched, and the search that is open now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchLine {
+    Absent,
+    Offered,
+    // The hint says what can be typed, as long as nothing is.
+    Open { text: String, hint: &'static str },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
     // Something is under way, and there is nothing to choose.
     Waiting,
-    Rows { rows: Vec<Row>, marked: usize },
+    Rows {
+        rows: Vec<Row>,
+        marked: usize,
+        search: SearchLine,
+    },
     Typed(String),
 }
 
@@ -27,6 +40,7 @@ pub struct Page {
 impl Page {
     const MARK: &'static str = "❯ ";
     const NO_MARK: &'static str = "  ";
+    const SEARCH_MARK: &'static str = "/";
 
     pub fn new(title: &str, body: Body) -> Page {
         Page {
@@ -48,7 +62,7 @@ impl Page {
         format!("\x1b[?25l\x1b[?7l\r\x1b[J{drawn}\r{back}\x1b[?7h").into_bytes()
     }
 
-    // In a low window the title and the keys make room for what there is to choose.
+    // In a low window the first line and the keys make room for what there is to choose.
     fn lines(&self, size: Size) -> Vec<String> {
         let height = usize::from(size.rows);
         let columns = usize::from(size.columns);
@@ -56,8 +70,19 @@ impl Page {
 
         let (position, body) = match &self.body {
             Body::Waiting => (String::new(), vec![]),
-            Body::Typed(text) => (String::new(), vec![Self::typed_line(text, columns)]),
-            Body::Rows { rows, marked } => {
+            Body::Typed(text) => {
+                let line = Self::typed_line(Self::MARK, text, "", columns);
+                (String::new(), vec![line])
+            }
+            Body::Rows {
+                rows,
+                search: SearchLine::Open { .. },
+                ..
+            } if rows.is_empty() => {
+                let nothing = cut("  Nothing matches", columns);
+                (String::new(), vec![format!("\x1b[2m{nothing}\x1b[0m")])
+            }
+            Body::Rows { rows, marked, .. } => {
                 let shown = rows.len().min(room);
                 let first = marked.saturating_sub(shown / 2).min(rows.len() - shown);
                 let position = match shown < rows.len() {
@@ -72,8 +97,8 @@ impl Page {
 
         let mut lines = Vec::new();
         if body.len() < height {
-            let title = cut(&self.title, columns.saturating_sub(position.width()));
-            lines.push(format!("\x1b[1m{title}\x1b[0m\x1b[2m{position}\x1b[0m"));
+            let first = self.first_line(columns.saturating_sub(position.width()));
+            lines.push(format!("{first}\x1b[2m{position}\x1b[0m"));
         }
         lines.extend(body);
         if lines.len() < height {
@@ -82,10 +107,29 @@ impl Page {
         lines
     }
 
+    // An open search takes the title's place, so that the rows stay where they are.
+    fn first_line(&self, columns: usize) -> String {
+        match &self.body {
+            Body::Rows {
+                search: SearchLine::Open { text, hint },
+                ..
+            } => Self::typed_line(Self::SEARCH_MARK, text, hint, columns),
+            Body::Waiting | Body::Rows { .. } | Body::Typed(_) => {
+                format!("\x1b[1m{}\x1b[0m", cut(&self.title, columns))
+            }
+        }
+    }
+
     fn keys(&self) -> &'static str {
-        match self.body {
+        match &self.body {
             Body::Waiting => "Esc back · Ctrl-C leave",
-            Body::Rows { .. } => "↑↓ move · Enter choose · Esc back · Ctrl-C leave",
+            Body::Rows { search, .. } => match search {
+                SearchLine::Absent => "↑↓ move · Enter choose · Esc back · Ctrl-C leave",
+                SearchLine::Offered => {
+                    "/ search · ↑↓ move · Enter choose · Esc back · Ctrl-C leave"
+                }
+                SearchLine::Open { .. } => "↑↓ move · Enter choose · Esc whole list · Ctrl-C leave",
+            },
             Body::Typed(_) => "Enter go on · Esc back · Ctrl-C leave",
         }
     }
@@ -109,13 +153,17 @@ impl Page {
         }
     }
 
-    // The end of a long text is what the person is typing.
-    fn typed_line(text: &str, columns: usize) -> String {
-        let room = columns.saturating_sub(Self::MARK.width() + 1);
+    // The end of a long text is what the person is typing. The hint stands behind the cursor until they do.
+    fn typed_line(mark: &str, text: &str, hint: &str, columns: usize) -> String {
+        let room = columns.saturating_sub(mark.width() + 1);
         let from_the_end: String = text.chars().rev().collect();
         let end: String = cut(&from_the_end, room).chars().rev().collect();
+        let hint = match text.is_empty() {
+            true => cut(hint, room),
+            false => String::new(),
+        };
 
-        format!("\x1b[1;36m{}\x1b[0m{end}\x1b[7m \x1b[0m", Self::MARK)
+        format!("\x1b[1;36m{mark}\x1b[0m{end}\x1b[7m \x1b[0;2m{hint}\x1b[0m")
     }
 }
 
@@ -138,21 +186,31 @@ mod tests {
         terminal.screen().rows(0, size.columns).collect()
     }
 
-    fn roadmaps(marked: usize) -> Page {
+    fn searched_roadmaps(marked: usize, search: SearchLine) -> Page {
         let rows = [
             ("Original roadmap", "4 of 12 done"),
             ("Дорожная карта большой задачи", "0 of 3 done"),
             ("Small roadmap", "1 of 1 done"),
             ("Smaller roadmap", "0 of 2 done"),
-            ("Another one, by its id", ""),
+            ("Roadmap without a detail", ""),
         ];
         let rows = rows.map(|(label, detail)| Row {
             label: label.to_owned(),
             detail: detail.to_owned(),
         });
 
-        let rows = rows.to_vec();
-        Page::new("Choose a roadmap", Body::Rows { rows, marked })
+        Page::new(
+            "Choose a roadmap",
+            Body::Rows {
+                rows: rows.to_vec(),
+                marked,
+                search,
+            },
+        )
+    }
+
+    fn roadmaps(marked: usize) -> Page {
+        searched_roadmaps(marked, SearchLine::Absent)
     }
 
     #[test]
@@ -172,7 +230,7 @@ mod tests {
                 "❯ Дорожная карта большой задачи  0 of 3 done",
                 "  Small roadmap  1 of 1 done",
                 "  Smaller roadmap  0 of 2 done",
-                "  Another one, by its id",
+                "  Roadmap without a detail",
                 "↑↓ move · Enter choose · Esc back · Ctrl-C leave",
                 "",
             ]
@@ -211,7 +269,7 @@ mod tests {
                 "Choose a roadmap · 5 of 5",
                 "  Small roadmap  1 of 1 done",
                 "  Smaller road…  0 of 2 done",
-                "❯ Another one, by its id",
+                "❯ Roadmap without a detail",
                 "↑↓ move · Enter choose · Es…",
             ]
         );
@@ -227,6 +285,36 @@ mod tests {
         assert_eq!(
             view(&[roadmaps(0), roadmaps(2)], size),
             ["❯ Small roadmap  1 of 1 done"]
+        );
+    }
+
+    #[test]
+    fn an_open_search_takes_the_titles_place_and_shows_the_end_that_is_being_typed() {
+        let size = Size {
+            rows: 5,
+            columns: 28,
+        };
+        let searched = |text: &str| {
+            let search = SearchLine::Open {
+                text: text.to_owned(),
+                hint: "part of a title or an address",
+            };
+            searched_roadmaps(1, search)
+        };
+
+        assert_eq!(
+            view(&[roadmaps(1), searched("")], size),
+            [
+                "/ part of a title … · 2 of 5",
+                "  Original ro…  4 of 12 done",
+                "❯ Дорожная кар…  0 of 3 done",
+                "  Small roadmap  1 of 1 done",
+                "↑↓ move · Enter choose · Es…",
+            ]
+        );
+        assert_eq!(
+            view(&[searched(""), searched("a big task of mine")], size)[0],
+            "/…big task of mine  · 2 of 5"
         );
     }
 

@@ -192,6 +192,10 @@ impl StandIn {
         let kinds =
             json!([{"id": "backend", "label": "Owner"}, {"id": "k2", "label": "Developer"}]);
         let params = &message["params"];
+        let title = match params["arguments"]["treeId"].as_str() {
+            Some("t_00000000000000aa") => "Roadmap inside a node",
+            _ => "Synthetic roadmap",
+        };
         let answer = match (
             params["name"].as_str().unwrap(),
             &params["arguments"]["cursor"],
@@ -203,7 +207,7 @@ impl StandIn {
                 {"label": "Big task", "description": "Do the big task."},
             ]}),
             ("roadmap_get_tree", Value::Null) => json!({"seq": 7, "nextCursor": "page-2", "tree": {
-                "title": "Synthetic roadmap",
+                "title": title,
                 "kinds": kinds,
                 "nodes": [
                     {"id": "owner-task", "kind": "backend", "state": "available"},
@@ -215,7 +219,7 @@ impl StandIn {
                 ],
             }}),
             _ => json!({"seq": 7, "tree": {
-                "title": "Synthetic roadmap",
+                "title": title,
                 "kinds": kinds,
                 "nodes": [
                     {"id": "split-task", "kind": "k2", "state": "locked", "prerequisites": ["owner-task"], "subtree": {"id": "t_2"}},

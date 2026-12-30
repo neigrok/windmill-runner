@@ -107,6 +107,8 @@ async fn arrows_and_enter_lead_from_signing_in_to_a_running_agent_and_back() {
     person.see("at work").await;
     person.press(b"hello\r").await;
     person.see("❯ claude").await;
+    // The page's last line, which can come in a later read.
+    person.see("Ctrl-C leave").await;
     assert_eq!(
         person.rows_from("heard"),
         [
@@ -133,6 +135,18 @@ async fn arrows_and_enter_lead_from_signing_in_to_a_running_agent_and_back() {
         fs::read_to_string(path("after")).unwrap()
     );
     person.see("❯ claude").await;
+    person.press(b"\x1b[B\x1b[B\r").await;
+
+    person.see("❯ Synthetic roadmap  1 of 4 done").await;
+    person.press(b"/trip").await;
+    person.see("Nothing matches").await;
+    person.press(b"\x15https://example.com/#/app/t_00000000000000aa").await;
+    person.see("❯ Open t_00000000000000aa").await;
+    person.press(b"\r").await;
+    person.see("Choose your agent's kind of node in Roadmap inside a node").await;
+    person.press(b"\r").await;
+    person.see("Start your agent on developer nodes of Roadmap inside a node").await;
+
     person.press(b"\x1bOA").await;
     person.see("❯ Leave").await;
     person.press(b"\r").await;
