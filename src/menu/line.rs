@@ -38,7 +38,7 @@ impl Question for Line {
                 self.text.pop();
             }
             Key::EraseLine => self.text.clear(),
-            Key::Up | Key::Down | Key::Left | Key::Right => {}
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Other => {}
         }
 
         None
@@ -53,7 +53,7 @@ mod tests {
     fn a_typed_line_can_be_corrected_and_is_never_empty() {
         let mut line = Line::new("Type a command");
         let mut type_in = |text: &str| -> Vec<Answer<String>> {
-            let keys = text.chars().filter_map(Key::new);
+            let keys = text.chars().map(Key::new);
             keys.filter_map(|key| line.press(key)).collect()
         };
 

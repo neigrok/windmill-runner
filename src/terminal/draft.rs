@@ -12,16 +12,21 @@ impl Draft {
         self.letters == 0
     }
 
-    pub fn note(&mut self, pressed: &[u8]) {
-        for key in self.keys.read(pressed) {
+    // Answers whether a person pressed it, and not the terminal spoke of itself.
+    pub fn note(&mut self, pressed: &[u8]) -> bool {
+        let keys = self.keys.read(pressed);
+        let is_pressed = !keys.is_empty() || self.keys.holds_escape();
+
+        for key in keys {
             match key {
                 // Return sends it; Ctrl-C and Ctrl-U throw it away.
                 Key::Enter | Key::Interrupt | Key::EraseLine => self.letters = 0,
                 Key::Erase => self.letters = self.letters.saturating_sub(1),
                 Key::Letter(_) => self.letters += 1,
-                Key::Up | Key::Down | Key::Left | Key::Right | Key::Escape => {}
+                Key::Up | Key::Down | Key::Left | Key::Right | Key::Escape | Key::Other => {}
             }
         }
+        is_pressed
     }
 }
 
@@ -48,11 +53,14 @@ mod tests {
     }
 
     #[test]
-    fn what_the_terminal_itself_sends_is_no_draft() {
+    fn what_the_terminal_itself_sends_is_neither_a_draft_nor_a_person() {
         let mut draft = Draft::default();
 
-        draft.note(b"\x1b[<35;10;5M\x1b[I\x1b[A\x1bOA\x1b]7501;?:states=idle\x1b\\\x1b[?62;22c");
+        assert!(!draft.note(b"\x1b[<35;10;5M\x1b[I\x1b]7501;?:states=idle\x1b\\\x1b[?62;22c"));
+        assert!(draft.is_empty());
 
+        // Arrows are what a terminal makes of the mouse's wheel.
+        assert!(draft.note(b"\x1b[A\x1bOA"));
         assert!(draft.is_empty());
     }
 }

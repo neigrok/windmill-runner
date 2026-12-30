@@ -98,7 +98,7 @@ impl<T: Clone + PartialEq> Question for List<T> {
             Key::Up => self.marked = self.marked.checked_sub(1).unwrap_or(last),
             Key::Down if self.marked == last => self.marked = 0,
             Key::Down => self.marked += 1,
-            Key::Left | Key::Right | Key::Erase | Key::EraseLine | Key::Letter(_) => {}
+            Key::Left | Key::Right | Key::Erase | Key::EraseLine | Key::Letter(_) | Key::Other => {}
         }
 
         None

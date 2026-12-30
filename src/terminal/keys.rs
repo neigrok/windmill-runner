@@ -2,7 +2,7 @@ use std::mem;
 
 use crate::terminal::scanner::{Piece, Scanner};
 
-// What a person pressed, however their terminal spells it. Keys that mean nothing to the runner are left out.
+// What a person pressed, however their terminal spells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Up,
@@ -15,18 +15,20 @@ pub enum Key {
     Erase,
     EraseLine,
     Letter(char),
+    // One that means nothing to the runner, but a person is there.
+    Other,
 }
 
 impl Key {
-    pub fn new(character: char) -> Option<Key> {
+    pub fn new(character: char) -> Key {
         match character {
-            '\r' => Some(Key::Enter),
-            '\x1b' => Some(Key::Escape),
-            '\x03' => Some(Key::Interrupt),
-            '\x15' => Some(Key::EraseLine),
-            '\x08' | '\x7f' => Some(Key::Erase),
-            letter if !letter.is_control() => Some(Key::Letter(letter)),
-            _ => None,
+            '\r' => Key::Enter,
+            '\x1b' => Key::Escape,
+            '\x03' => Key::Interrupt,
+            '\x15' => Key::EraseLine,
+            '\x08' | '\x7f' => Key::Erase,
+            control if control.is_control() => Key::Other,
+            letter => Key::Letter(letter),
         }
     }
 }
@@ -56,7 +58,7 @@ impl KeyReader {
                     self.partial.extend(text);
                     let bytes = mem::take(&mut self.partial);
                     for chunk in bytes.utf8_chunks() {
-                        keys.extend(chunk.valid().chars().filter_map(Key::new));
+                        keys.extend(chunk.valid().chars().map(Key::new));
                         self.partial = chunk.invalid().to_vec();
                     }
                 }
@@ -69,6 +71,16 @@ impl KeyReader {
 
     fn read_sequence(sequence: &[u8]) -> Option<Key> {
         match sequence {
+            // What the terminal says of itself: its answers, the mouse, and whether the window is in front.
+            [Scanner::ESCAPE, b']' | b'P' | b'_' | b'^' | b'X', ..]
+            | [Scanner::ESCAPE, b'[', b'?' | b'<' | b'=' | b'>', ..]
+            | [
+                Scanner::ESCAPE,
+                b'[',
+                ..,
+                b'I' | b'O' | b'M' | b'R' | b'c' | b'n' | b't' | b'y',
+            ] => None,
+
             [Scanner::ESCAPE] => Some(Key::Escape),
             [Scanner::ESCAPE, b'[' | b'O', .., b'A'] => Some(Key::Up),
             [Scanner::ESCAPE, b'[' | b'O', .., b'B'] => Some(Key::Down),
@@ -76,14 +88,15 @@ impl KeyReader {
             [Scanner::ESCAPE, b'[' | b'O', .., b'D'] => Some(Key::Left),
             // Some terminals send a key as `CSI code u`, and one pressed with Ctrl as `CSI code;5 u`.
             [Scanner::ESCAPE, b'[', code @ .., b'u'] => {
-                let code = str::from_utf8(code).ok()?;
-                let number: u32 = match code.strip_suffix(";5") {
-                    Some(letter) => letter.parse::<u32>().ok()? & 0x1f,
-                    None => code.parse().ok()?,
+                let code = str::from_utf8(code).unwrap_or_default();
+                let number = match code.strip_suffix(";5") {
+                    Some(letter) => letter.parse::<u32>().map(|letter| letter & 0x1f),
+                    None => code.parse(),
                 };
-                Key::new(char::from_u32(number)?)
+                let character = number.ok().and_then(char::from_u32);
+                Some(character.map_or(Key::Other, Key::new))
             }
-            _ => None,
+            _ => Some(Key::Other),
         }
     }
 }
@@ -116,6 +129,18 @@ mod tests {
 
         assert_eq!(at_once, expected);
         assert_eq!(one_by_one, expected);
+    }
+
+    #[test]
+    fn every_key_shows_a_person_and_what_the_terminal_says_of_itself_does_not() {
+        let read = |pressed: &str| KeyReader::default().read(pressed.as_bytes());
+
+        let keys = "\t\x0f\x1b[5~\x1bOP\x1b[Z\x1bb\x1b[13;2u";
+        assert_eq!(read(keys), [Key::Other; 7]);
+
+        let mouse_and_focus = "\x1b[<35;10;5M\x1b[<0;10;5m\x1b[I\x1b[O";
+        let answers = "\x1b[?62;22c\x1b[12;40R\x1b[?1u\x1b]11;rgb:0/0/0\x1b\\\x1b[6;20;10t";
+        assert_eq!(read(&format!("{mouse_and_focus}{answers}")), []);
     }
 
     #[test]
