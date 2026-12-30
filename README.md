@@ -6,7 +6,7 @@ It is a thin wrap around the agent. You start `windmill-runner` in a terminal, a
 agent inside it. The agent looks and works as it always does, with your own settings. The runner adds two things:
 
 - **a status line** under the agent: the roadmap, how the polling goes, and the node being worked;
-- **the next node**, typed into the agent when it is ready for one.
+- **the next node**, typed into the agent when it is ready for one, in a fresh conversation.
 
 ```
 ● My roadmap · polling, 3 ready │ Write the import · working
@@ -74,7 +74,7 @@ When the agent ends you are back in the menu.
 
 - The agent gets the first available node of your kind, with the guides above it. It is asked to mark the node complete
   when it is done, or to put a node of yours in front of it when it needs you.
-- When it is done, the next node is typed into the same conversation.
+- When it is done, the runner starts a fresh conversation and types the next node into it.
 - When it needs you, write the answer on your node in Windmill and complete it. The agent is told that its node can be
   worked again, and gets other nodes meanwhile.
 - When it stops and has done neither, nothing is typed. You may be talking to it.
@@ -87,6 +87,22 @@ and OpenCode send to their terminal. An agent that sends none runs as well, but 
 `the agent has not said it is ready`.
 
 Inside herdr those reports go on to herdr, so it shows the agent's state as if the runner were not there.
+
+### Fresh conversations
+
+A node that is done only fills the agent's context. So before a node that is not the one it handed over last, the runner
+types the agent's own command for a fresh conversation: `/clear` in Claude Code, `/new` in OpenCode.
+
+| The node | The conversation |
+|---|---|
+| the first one after the agent starts | stays: you may have resumed or prepared it |
+| a new one after another | is cleared |
+| the same one again, with none in between | stays: the agent still remembers the node |
+| one it had before, with others in between | is cleared. The agent gets the whole node and its guides again, and reads there what was done and answered |
+
+Nothing is lost by it. The agent keeps the old conversation, and you can open it again with `/resume` in Claude Code and
+`/sessions` in OpenCode. If the command does not work, the node is typed in all the same. Any other agent is left as it
+is, and gets every node in one conversation.
 
 ## What the line says
 

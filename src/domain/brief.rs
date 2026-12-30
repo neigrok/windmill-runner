@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use crate::domain::feed::Handout;
 use crate::domain::roadmap::{NodeId, TreeId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +34,8 @@ impl Brief {
 # When you stop
 
 Mark your node complete when it is done. If you need the owner, put a node of theirs in front of yours and end your
-turn: you are told when yours can be worked again.
+turn: you are told when yours can be worked again. Before you end it, write on your node what is done and where you
+stopped, because you may come back to it without your memory of it.
 ";
 
     pub fn new(
@@ -56,15 +58,30 @@ turn: you are told when yours can be worked again.
         &self.label
     }
 
-    pub fn first_message(&self) -> String {
-        let mut message = format!(
-            "Your node is `{}` in the roadmap `{}`: {}\n\n{}\n",
-            self.node.as_str(),
-            self.tree.as_str(),
-            self.label,
-            self.description
-        );
+    pub fn message(&self, handout: &Handout) -> String {
+        let node = self.node.as_str();
+        let tree = self.tree.as_str();
+        let label = &self.label;
 
+        let before = match handout {
+            Handout::Again(_) => {
+                return format!(
+                    "Your node `{node}` in the roadmap `{tree}`, {label}, can be worked again. Read it and the nodes in \
+                     front of it: if you asked a question, its answer is written there. Then carry on from where you \
+                     stopped.\n"
+                );
+            }
+            Handout::New(_) => "",
+            Handout::Forgotten(_) => {
+                "It was worked before, in another conversation. What was done and what was answered is written on it \
+                 and on the nodes in front of it. Read them, then carry on from there.\n\n"
+            }
+        };
+
+        let description = &self.description;
+        let mut message = format!(
+            "Your node is `{node}` in the roadmap `{tree}`: {label}\n\n{before}{description}\n"
+        );
         if !self.guides.is_empty() {
             message.push_str("\n# The guides above it, the farthest first\n");
         }
@@ -74,17 +91,6 @@ turn: you are told when yours can be worked again.
         message.push_str(Self::WHEN_YOU_STOP);
 
         message
-    }
-
-    // For a node the agent had before, and left waiting for an answer or for other nodes.
-    pub fn again_message(&self) -> String {
-        format!(
-            "Your node `{}` in the roadmap `{}`, {}, can be worked again. Read it and the nodes in front of it: if you \
-             asked a question, its answer is written there. Then carry on from where you stopped.\n",
-            self.node.as_str(),
-            self.tree.as_str(),
-            self.label
-        )
     }
 }
 
@@ -106,7 +112,7 @@ mod tests {
         );
 
         assert_eq!(
-            brief.first_message(),
+            brief.message(&Handout::New(brief.node.clone())),
             "Your node is `big-task` in the roadmap `t_0000000000000001`: Big task\n\
              \n\
              Do the big task.\n\
@@ -125,7 +131,47 @@ mod tests {
              \n\
              Mark your node complete when it is done. If you need the owner, put a node of theirs in front of yours \
              and end your\n\
-             turn: you are told when yours can be worked again.\n"
+             turn: you are told when yours can be worked again. Before you end it, write on your node what is done \
+             and where you\n\
+             stopped, because you may come back to it without your memory of it.\n"
+        );
+    }
+
+    #[test]
+    fn a_node_that_comes_back_is_told_in_full_only_to_an_agent_that_forgot_it() {
+        let brief = Brief::new(
+            TreeId::new("t_0000000000000001").unwrap(),
+            NodeId::new("big-task").unwrap(),
+            "Big task",
+            "Do the big task.",
+            vec![Guide::new("Original roadmap", "Write simply.")],
+        );
+
+        let remembered = brief.message(&Handout::Again(brief.node.clone()));
+        let forgotten = brief.message(&Handout::Forgotten(brief.node.clone()));
+
+        assert_eq!(
+            remembered,
+            "Your node `big-task` in the roadmap `t_0000000000000001`, Big task, can be worked again. Read it and the \
+             nodes in front of it: if you asked a question, its answer is written there. Then carry on from where you \
+             stopped.\n"
+        );
+        assert_eq!(
+            forgotten,
+            "Your node is `big-task` in the roadmap `t_0000000000000001`: Big task\n\
+             \n\
+             It was worked before, in another conversation. What was done and what was answered is written on it and \
+             on the nodes in front of it. Read them, then carry on from there.\n\
+             \n\
+             Do the big task.\n\
+             \n\
+             # The guides above it, the farthest first\n\
+             \n\
+             ## Original roadmap\n\
+             \n\
+             Write simply.\n"
+                .to_owned()
+                + Brief::WHEN_YOU_STOP
         );
     }
 }

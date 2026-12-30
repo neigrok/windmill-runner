@@ -10,8 +10,8 @@ use pty_process::Command;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
+use windmill_runner::domain::agent::Agent;
 use windmill_runner::domain::brief::Brief;
-use windmill_runner::domain::feed::AgentState;
 use windmill_runner::domain::roadmap::{KindLabel, Node, NodeId, NodeState, Roadmap, TreeId};
 use windmill_runner::feeder::Feeder;
 use windmill_runner::roadmaps::{RoadmapEntry, Roadmaps, RoadmapsError};
@@ -19,7 +19,7 @@ use windmill_runner::terminal::proxy::Proxy;
 use windmill_runner::terminal::screen::Size;
 use windmill_runner::terminal::tty::Input;
 
-// A roadmap of two nodes in a folder. A node is complete once `<id>.done` is there.
+// A roadmap of two nodes in a folder. A node is complete once `<id>.done` is there, and locked while `<id>.asks` is.
 struct FolderRoadmap(PathBuf);
 
 impl Roadmaps for FolderRoadmap {
@@ -30,9 +30,11 @@ impl Roadmaps for FolderRoadmap {
     async fn read_roadmap(&self, _tree: &TreeId) -> Result<Roadmap, RoadmapsError> {
         let developer = KindLabel::new("Developer").unwrap();
         let nodes = ["one", "two"].map(|id| {
-            let state = match self.0.join(format!("{id}.done")).exists() {
-                true => NodeState::Complete,
-                false => NodeState::Available,
+            let has = |mark: &str| self.0.join(format!("{id}.{mark}")).exists();
+            let state = match (has("done"), has("asks")) {
+                (true, _) => NodeState::Complete,
+                (false, true) => NodeState::Locked,
+                (false, false) => NodeState::Available,
             };
             Node::new(
                 NodeId::new(id).unwrap(),
@@ -111,7 +113,7 @@ where
     };
 
     let (news_sender, news) = unbounded_channel();
-    let (agent, agent_seen) = watch::channel(AgentState::default());
+    let (agent, agent_seen) = watch::channel(Agent::default());
     let feeder = Feeder::new(
         FolderRoadmap(folder.to_owned()),
         TreeId::new("t_1").unwrap(),
@@ -133,8 +135,9 @@ where
     (ended.unwrap(), shown.text())
 }
 
-const READY: &str = r"ready() { printf '\033]7501;state=idle:app=agent\033\\'; }
-working() { printf '\033]7501;state=working:app=agent\033\\'; }
+const READY: &str = r"app=agent
+ready() { printf '\033]7501;state=idle:app=%s\033\\' $app; }
+working() { printf '\033]7501;state=working:app=%s\033\\' $app; }
 stty -echo
 ";
 
@@ -160,6 +163,84 @@ async fn an_agent_gets_the_next_node_each_time_it_is_ready() {
     );
     assert_eq!(ended.code(), Some(3));
     assert!(shown.contains("● Synthetic roadmap · polling, 2 ready │ Task one · working"));
+}
+
+#[tokio::test]
+async fn an_agent_forgets_the_node_before_unless_its_own_comes_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = [
+        READY,
+        r#"app=claude-code; took=0; ready
+        while read -r line; do
+            working
+            printf '%s\n' "$line" | cut -c1-40 >> heard
+            case "$line" in /clear) ready; continue;; esac
+            took=$((took + 1))
+            case $took in
+                1) touch one.asks;;
+                2) rm one.asks; touch two.asks;;
+                3) touch one.asks; (sleep 0.5; rm one.asks) &;;
+                4) exit;;
+            esac
+            ready
+        done"#,
+    ];
+
+    run(folder.path(), &script.concat(), async |_, _keys, _sizes| {}).await;
+
+    assert_eq!(
+        fs::read_to_string(folder.path().join("heard")).unwrap(),
+        "Your node is `one` in the roadmap `t_1`:\n\
+         /clear\n\
+         Your node is `two` in the roadmap `t_1`:\n\
+         /clear\n\
+         Your node is `one` in the roadmap `t_1`:\n\
+         Your node `one` in the roadmap `t_1`, Ta\n"
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_did_not_run_is_erased_and_its_node_comes_all_the_same() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = [
+        READY,
+        r#"app=opencode; ready; read -r line; working; touch one.done
+        stty -icanon min 1; ready
+        for part in command missed again; do read -r line; printf '%s\n' "$line" | cut -c1-23 >> heard; done"#,
+    ];
+
+    run(folder.path(), &script.concat(), async |_, _keys, _sizes| {}).await;
+
+    assert_eq!(
+        fs::read_to_string(folder.path().join("heard")).unwrap(),
+        "/new\n\
+         \u{7f}\u{7f}\u{7f}\u{7f}\u{7f}Your node is `two`\n\
+         Your node is `two` in t\n"
+    );
+}
+
+#[tokio::test]
+async fn a_fresh_conversation_waits_until_the_person_has_sent_their_own_text() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = [
+        READY,
+        r#"app=claude-code; ready; read -r line; working; touch one.done; echo up; read -r go; ready
+        for part in own command node; do read -r line; printf '%s\n' "$line" | cut -c1-18 >> heard; done"#,
+    ]
+    .concat();
+    let person = async |shown: Shown, keys: UnboundedSender<Vec<u8>>, _sizes| {
+        shown.wait_for("up").await;
+        keys.send(b"\rmy own".to_vec()).unwrap();
+        shown.wait_for("Task two · waits until you send your text").await;
+        keys.send(b" words\r".to_vec()).unwrap();
+    };
+
+    run(folder.path(), &script, person).await;
+
+    assert_eq!(
+        fs::read_to_string(folder.path().join("heard")).unwrap(),
+        "my own words\n/clear\nYour node is `two`\n"
+    );
 }
 
 #[tokio::test]

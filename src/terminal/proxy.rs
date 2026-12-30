@@ -10,7 +10,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use crate::domain::feed::AgentState;
+use crate::domain::agent::{Agent, AgentState, Report};
+use crate::domain::roadmap::NodeId;
 use crate::domain::status::{Handover, Link, Status};
 use crate::feeder::News;
 use crate::terminal::draft::Draft;
@@ -19,6 +20,7 @@ use crate::terminal::tty::Input;
 
 // A node on its way to the agent. It has arrived once the agent starts to work after it was typed.
 struct Message {
+    node: NodeId,
     text: String,
     typed_at: Option<Instant>,
     tries: usize,
@@ -44,20 +46,24 @@ pub struct Proxy<W> {
     status: Status,
     draft: Draft,
     message: Option<Message>,
-    // When the agent last wrote something, and when it last said something new of itself.
-    wrote_at: Instant,
-    reported_at: Instant,
-    agent: watch::Sender<AgentState>,
+    // The command for a fresh conversation, once it was typed and until a node is.
+    command: Option<&'static str>,
+    // Since when the agent has written nothing, and when it last got something new to draw: a state or a return.
+    quiet_since: Instant,
+    stirred_at: Instant,
+    agent: watch::Sender<Agent>,
 }
 
 impl<W: Write> Proxy<W> {
     const TICK: Duration = Duration::from_millis(100);
     // An agent takes a return that comes with a paste for a part of it.
     const BEFORE_RETURN: Duration = Duration::from_millis(400);
+    const ERASE: &'static [u8] = b"\x7f";
     // On Ctrl-Z an agent suspends itself, for the shell above it to bring it back. Here that is the runner.
     const SUSPEND: [&'static [u8]; 2] = [b"\x1a", b"\x1b[122;5u"];
     const SUSPENDED: Duration = Duration::from_millis(500);
-    // An agent that has just started says it is ready before it takes any text, while it still draws.
+    // An agent says it is ready before it takes any text, while it still draws: when it has just started, and in a
+    // fresh conversation.
     const STILL: Duration = Duration::from_secs(1);
     const LONGEST_DRAWING: Duration = Duration::from_secs(5);
 
@@ -66,7 +72,7 @@ impl<W: Write> Proxy<W> {
         size: Size,
         is_in_herdr: bool,
         roadmap: &str,
-        agent: watch::Sender<AgentState>,
+        agent: watch::Sender<Agent>,
     ) -> Proxy<W> {
         Proxy {
             out,
@@ -74,8 +80,9 @@ impl<W: Write> Proxy<W> {
             status: Status::new(roadmap),
             draft: Draft::default(),
             message: None,
-            wrote_at: Instant::now(),
-            reported_at: Instant::now(),
+            command: None,
+            quiet_since: Instant::now(),
+            stirred_at: Instant::now(),
             agent,
         }
     }
@@ -162,6 +169,8 @@ impl<W: Write> Proxy<W> {
                 () = sleep_until(return_at.unwrap_or_else(Instant::now)), if return_at.is_some() => {
                     to_agent.push(b'\r');
                     return_at = None;
+                    self.quiet_since = Instant::now();
+                    self.stirred_at = Instant::now();
                 }
                 () = sleep_until(wake_at.unwrap_or_else(Instant::now)), if wake_at.is_some() => {
                     Self::wake(&child);
@@ -183,24 +192,25 @@ impl<W: Write> Proxy<W> {
     fn pass(&mut self, output: &[u8]) -> io::Result<Vec<u8>> {
         let passed = self.screen.pass(output);
         self.show(&passed.shown)?;
-        self.wrote_at = Instant::now();
-        for state in passed.reported {
-            self.note_state(state);
+        self.quiet_since = Instant::now();
+        for report in passed.reported {
+            self.note_report(report);
         }
 
         Ok(passed.answered)
     }
 
-    fn note_state(&mut self, state: AgentState) {
-        if state == self.status.agent {
+    fn note_report(&mut self, report: Report) {
+        if !self.agent.send_if_modified(|agent| agent.hear(report)) {
             return;
         }
-        self.status.agent = state;
-        self.reported_at = Instant::now();
-        self.agent.send_replace(state);
+        self.status.agent = report.state;
+        self.stirred_at = Instant::now();
 
-        if state == AgentState::Working {
-            self.message.take_if(|message| message.typed_at.is_some());
+        if report.state == AgentState::Working
+            && let Some(message) = self.message.take_if(|message| message.typed_at.is_some())
+        {
+            self.agent.send_modify(|agent| agent.start(message.node));
         }
     }
 
@@ -208,9 +218,14 @@ impl<W: Write> Proxy<W> {
         self.status.is_checking = matches!(news, News::Checking);
         match news {
             News::Checking => {}
-            News::Handed { label, message } => {
+            News::Handed {
+                node,
+                label,
+                message,
+            } => {
                 self.status.current = Some(label);
                 self.message = Some(Message {
+                    node,
                     text: message,
                     typed_at: None,
                     tries: 0,
@@ -234,8 +249,8 @@ impl<W: Write> Proxy<W> {
             Some(message) if message.has_failed() => Handover::Failed,
             Some(_) => Handover::Coming,
         };
-        let is_still = self.wrote_at.elapsed() >= Self::STILL
-            || self.reported_at.elapsed() >= Self::LONGEST_DRAWING;
+        let is_still = self.quiet_since.elapsed() >= Self::STILL
+            || self.stirred_at.elapsed() >= Self::LONGEST_DRAWING;
         if self.status.agent != AgentState::Ready || !self.draft.is_empty() || !is_still {
             return None;
         }
@@ -244,20 +259,22 @@ impl<W: Write> Proxy<W> {
         if message.tries == Message::MOST_TRIES || message.was_just_typed() {
             return None;
         }
-        message.typed_at = Some(Instant::now());
-        message.tries += 1;
-        let clean = message.text.trim().chars().filter(|character| {
-            !character.is_control() || *character == '\n' || *character == '\t'
-        });
-        if self.screen.takes_pastes() {
-            let clean: String = clean.collect();
-            return Some(format!("\x1b[200~{clean}\x1b[201~").into_bytes());
+
+        // From here on the agent counts as having forgotten, so this is tried once and the node follows all the same.
+        let command = self.agent.borrow().clear_command(&message.node);
+        if let Some(command) = command {
+            self.agent.send_modify(Agent::forget);
+            self.command = Some(command);
+            return Some(self.screen.paste(command));
         }
 
-        // Without pastes, each line end would send what came before it.
-        let one_line: String =
-            clean.map(|character| if character == '\n' { ' ' } else { character }).collect();
-        Some(one_line.into_bytes())
+        // A command that did not run still stands in the agent's input, with its return, and would swallow the node.
+        let leftover = self.command.take().map_or(0, |command| command.len() + 1);
+        let erased = Self::ERASE.repeat(leftover);
+        message.typed_at = Some(Instant::now());
+        message.tries += 1;
+
+        Some([erased, self.screen.paste(&message.text)].concat())
     }
 
     fn draw(&mut self) -> io::Result<()> {

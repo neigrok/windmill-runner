@@ -4,16 +4,26 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::domain::feed::{AgentState, Feed, Handout};
-use crate::domain::roadmap::{KindLabel, TreeId};
+use crate::domain::agent::{Agent, AgentState};
+use crate::domain::feed::Feed;
+use crate::domain::roadmap::{KindLabel, NodeId, TreeId};
 use crate::roadmaps::{Roadmaps, RoadmapsError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
     Checking,
-    Handed { label: String, message: String },
-    Checked { ready: usize, has_current: bool },
-    Lost { reason: String },
+    Handed {
+        node: NodeId,
+        label: String,
+        message: String,
+    },
+    Checked {
+        ready: usize,
+        has_current: bool,
+    },
+    Lost {
+        reason: String,
+    },
 }
 
 // Polls the roadmap, and hands the next node over once the agent is ready for it.
@@ -37,15 +47,11 @@ impl<R: Roadmaps> Feeder<R> {
     }
 
     // Until the agent is gone. An agent that gets ready is not kept waiting for the next poll.
-    pub async fn run(
-        mut self,
-        mut agent: watch::Receiver<AgentState>,
-        news: UnboundedSender<News>,
-    ) {
+    pub async fn run(mut self, mut agent: watch::Receiver<Agent>, news: UnboundedSender<News>) {
         loop {
-            let state = *agent.borrow_and_update();
+            let seen = agent.borrow_and_update().clone();
             let _ = news.send(News::Checking);
-            if let Err(error) = self.check(state, &news).await {
+            if let Err(error) = self.check(&seen, &news).await {
                 let _ = news.send(News::Lost {
                     reason: error.to_string(),
                 });
@@ -59,7 +65,7 @@ impl<R: Roadmaps> Feeder<R> {
                         if changed.is_err() {
                             return;
                         }
-                        if *agent.borrow_and_update() == AgentState::Ready {
+                        if agent.borrow_and_update().state() == AgentState::Ready {
                             break;
                         }
                     }
@@ -70,23 +76,21 @@ impl<R: Roadmaps> Feeder<R> {
 
     async fn check(
         &mut self,
-        agent: AgentState,
+        agent: &Agent,
         news: &UnboundedSender<News>,
     ) -> Result<(), RoadmapsError> {
         let roadmap = self.roadmaps.read_roadmap(&self.tree).await?;
 
-        if agent == AgentState::Ready
-            && let Some(handout) = self.feed.next(&roadmap, &self.kind)
+        if agent.state() == AgentState::Ready
+            && let Some(handout) = self.feed.next(&roadmap, &self.kind, agent)
         {
-            let brief = self.roadmaps.read_brief(&self.tree, handout.node()).await?;
-            let message = match &handout {
-                Handout::New(_) => brief.first_message(),
-                Handout::Again(_) => brief.again_message(),
-            };
-            self.feed.take(handout, &roadmap);
+            let node = handout.node().clone();
+            let brief = self.roadmaps.read_brief(&self.tree, &node).await?;
+            self.feed.take(node.clone(), &roadmap);
             let _ = news.send(News::Handed {
+                node,
                 label: brief.label().to_owned(),
-                message,
+                message: brief.message(&handout),
             });
         }
 
