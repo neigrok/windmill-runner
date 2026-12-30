@@ -71,8 +71,8 @@ stopped, because you may come back to it without your memory of it.
                      stopped.\n"
                 );
             }
-            Handout::First(_) | Handout::Next(_) => "",
-            Handout::Returned(_) => {
+            Handout::New(_) => "",
+            Handout::Forgotten(_) => {
                 "It was worked before, in another conversation. What was done and what was answered is written on it \
                  and on the nodes in front of it. Read them, then carry on from there.\n\n"
             }
@@ -112,7 +112,7 @@ mod tests {
         );
 
         assert_eq!(
-            brief.message(&Handout::First(brief.node.clone())),
+            brief.message(&Handout::New(brief.node.clone())),
             "Your node is `big-task` in the roadmap `t_0000000000000001`: Big task\n\
              \n\
              Do the big task.\n\
@@ -148,7 +148,7 @@ mod tests {
         );
 
         let remembered = brief.message(&Handout::Again(brief.node.clone()));
-        let forgotten = brief.message(&Handout::Returned(brief.node.clone()));
+        let forgotten = brief.message(&Handout::Forgotten(brief.node.clone()));
 
         assert_eq!(
             remembered,

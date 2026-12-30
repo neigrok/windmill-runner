@@ -1,5 +1,4 @@
 use std::io::{self, Write};
-use std::mem;
 use std::process::ExitStatus;
 use std::time::Duration;
 
@@ -11,7 +10,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use crate::domain::agent::{AgentState, App, Report};
+use crate::domain::agent::{Agent, AgentState, Report};
+use crate::domain::roadmap::NodeId;
 use crate::domain::status::{Handover, Link, Status};
 use crate::feeder::News;
 use crate::terminal::draft::Draft;
@@ -20,10 +20,8 @@ use crate::terminal::tty::Input;
 
 // A node on its way to the agent. It has arrived once the agent starts to work after it was typed.
 struct Message {
+    node: NodeId,
     text: String,
-    needs_fresh_conversation: bool,
-    // The command for a fresh conversation, once it was typed and until the node is.
-    command: Option<&'static str>,
     typed_at: Option<Instant>,
     tries: usize,
 }
@@ -48,11 +46,12 @@ pub struct Proxy<W> {
     status: Status,
     draft: Draft,
     message: Option<Message>,
-    app: App,
+    // The command for a fresh conversation, once it was typed and until a node is.
+    command: Option<&'static str>,
     // Since when the agent has written nothing, and when it last got something new to draw: a state or a return.
     quiet_since: Instant,
     stirred_at: Instant,
-    agent: watch::Sender<AgentState>,
+    agent: watch::Sender<Agent>,
 }
 
 impl<W: Write> Proxy<W> {
@@ -73,7 +72,7 @@ impl<W: Write> Proxy<W> {
         size: Size,
         is_in_herdr: bool,
         roadmap: &str,
-        agent: watch::Sender<AgentState>,
+        agent: watch::Sender<Agent>,
     ) -> Proxy<W> {
         Proxy {
             out,
@@ -81,7 +80,7 @@ impl<W: Write> Proxy<W> {
             status: Status::new(roadmap),
             draft: Draft::default(),
             message: None,
-            app: App::default(),
+            command: None,
             quiet_since: Instant::now(),
             stirred_at: Instant::now(),
             agent,
@@ -202,17 +201,16 @@ impl<W: Write> Proxy<W> {
     }
 
     fn note_report(&mut self, report: Report) {
-        let Report { app, state } = report;
-        self.app = app;
-        if state == self.status.agent {
+        if !self.agent.send_if_modified(|agent| agent.hear(report)) {
             return;
         }
-        self.status.agent = state;
+        self.status.agent = report.state;
         self.stirred_at = Instant::now();
-        self.agent.send_replace(state);
 
-        if state == AgentState::Working {
-            self.message.take_if(|message| message.typed_at.is_some());
+        if report.state == AgentState::Working
+            && let Some(message) = self.message.take_if(|message| message.typed_at.is_some())
+        {
+            self.agent.send_modify(|agent| agent.start(message.node));
         }
     }
 
@@ -221,15 +219,14 @@ impl<W: Write> Proxy<W> {
         match news {
             News::Checking => {}
             News::Handed {
+                node,
                 label,
                 message,
-                needs_fresh_conversation,
             } => {
                 self.status.current = Some(label);
                 self.message = Some(Message {
+                    node,
                     text: message,
-                    needs_fresh_conversation,
-                    command: None,
                     typed_at: None,
                     tries: 0,
                 });
@@ -263,16 +260,16 @@ impl<W: Write> Proxy<W> {
             return None;
         }
 
-        // Tried once. The node follows whatever comes of it.
-        if mem::take(&mut message.needs_fresh_conversation)
-            && let Some(command) = self.app.clear_command()
-        {
-            message.command = Some(command);
+        // From here on the agent counts as having forgotten, so this is tried once and the node follows all the same.
+        let command = self.agent.borrow().clear_command(&message.node);
+        if let Some(command) = command {
+            self.agent.send_modify(Agent::forget);
+            self.command = Some(command);
             return Some(self.screen.paste(command));
         }
 
         // A command that did not run still stands in the agent's input, with its return, and would swallow the node.
-        let leftover = message.command.take().map_or(0, |command| command.len() + 1);
+        let leftover = self.command.take().map_or(0, |command| command.len() + 1);
         let erased = Self::ERASE.repeat(leftover);
         message.typed_at = Some(Instant::now());
         message.tries += 1;

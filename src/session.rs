@@ -7,7 +7,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::watch;
 use tokio::task::LocalSet;
 
-use crate::domain::agent::AgentState;
+use crate::domain::agent::Agent;
 use crate::feeder::Feeder;
 use crate::places::Place;
 use crate::terminal::proxy::Proxy;
@@ -37,7 +37,7 @@ impl Session {
         let is_in_herdr = env::var_os("HC_TERMINAL_ID").is_some();
         let size = *person.size.borrow_and_update();
 
-        let (agent, agent_seen) = watch::channel(AgentState::default());
+        let (agent, agent_seen) = watch::channel(Agent::default());
         let (news_sender, news) = unbounded_channel();
         let feeder = Feeder::new(self.windmill, self.place.tree, self.place.kind, Self::EVERY);
         let proxy = Proxy::new(io::stdout(), size, is_in_herdr, &self.place.title, agent);

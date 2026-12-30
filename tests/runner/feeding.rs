@@ -10,7 +10,7 @@ use pty_process::Command;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
-use windmill_runner::domain::agent::AgentState;
+use windmill_runner::domain::agent::Agent;
 use windmill_runner::domain::brief::Brief;
 use windmill_runner::domain::roadmap::{KindLabel, Node, NodeId, NodeState, Roadmap, TreeId};
 use windmill_runner::feeder::Feeder;
@@ -113,7 +113,7 @@ where
     };
 
     let (news_sender, news) = unbounded_channel();
-    let (agent, agent_seen) = watch::channel(AgentState::default());
+    let (agent, agent_seen) = watch::channel(Agent::default());
     let feeder = Feeder::new(
         FolderRoadmap(folder.to_owned()),
         TreeId::new("t_1").unwrap(),
