@@ -26,8 +26,9 @@ impl RawMode {
 }
 
 impl Drop for RawMode {
+    // A key that nobody read was meant for the runner, so the shell does not get it.
     fn drop(&mut self) {
-        let _ = tcsetattr(stdin(), OptionalActions::Now, &self.before);
+        let _ = tcsetattr(stdin(), OptionalActions::Flush, &self.before);
     }
 }
 

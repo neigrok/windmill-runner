@@ -107,6 +107,8 @@ async fn arrows_and_enter_lead_from_signing_in_to_a_running_agent_and_back() {
     person.see("at work").await;
     person.press(b"hello\r").await;
     person.see("❯ claude").await;
+    // The page's last line, which can come in a later read.
+    person.see("Ctrl-C leave").await;
     assert_eq!(
         person.rows_from("heard"),
         [
