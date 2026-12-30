@@ -9,7 +9,7 @@ use crate::domain::roadmap::{NodeId, Roadmap, TreeId};
 pub enum RoadmapsError {
     #[error("Windmill did not answer {tool}: {reason}")]
     Unanswered { tool: &'static str, reason: String },
-    #[error("not signed in. Type `login` at the `windmill>` prompt")]
+    #[error("not signed in. `Sign in again` is in the runner's menu")]
     SignedOut,
     #[error("Windmill refused {tool}: {reason}")]
     Refused { tool: &'static str, reason: String },

@@ -13,6 +13,8 @@ enum Place {
     Text,
     Escape,
     Intermediate,
+    // `ESC O`, which some keys start with. One more byte belongs to it.
+    SingleShift,
     Control,
     String,
     StringEscape,
@@ -27,12 +29,24 @@ pub struct Scanner {
 }
 
 impl Scanner {
-    const ESCAPE: u8 = 0x1b;
+    pub const ESCAPE: u8 = 0x1b;
     const BELL: u8 = 0x07;
 
     // Whether something of the runner's own can go in here without breaking a sequence or a character.
     pub fn is_between(&self) -> bool {
         self.place == Place::Text && self.lacking == 0
+    }
+
+    // The escape key, or the start of a sequence that is still on its way.
+    pub fn holds_escape(&self) -> bool {
+        self.held == [Self::ESCAPE]
+    }
+
+    pub fn drop_escape(&mut self) {
+        if self.holds_escape() {
+            self.held.clear();
+            self.place = Place::Text;
+        }
     }
 
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<Piece> {
@@ -70,6 +84,12 @@ impl Scanner {
                     text.push(byte);
                     continue;
                 }
+                // The sequence was broken off, and this byte starts the next one.
+                Place::Escape | Place::SingleShift if byte == Self::ESCAPE => {
+                    pieces.push(Piece::Sequence(mem::take(&mut self.held)));
+                    self.place = Place::Escape;
+                    false
+                }
                 Place::Escape => match byte {
                     b'[' => {
                         self.place = Place::Control;
@@ -83,13 +103,14 @@ impl Scanner {
                         self.place = Place::Intermediate;
                         false
                     }
-                    Self::ESCAPE => {
-                        pieces.push(Piece::Sequence(mem::take(&mut self.held)));
+                    b'O' => {
+                        self.place = Place::SingleShift;
                         false
                     }
                     _ => true,
                 },
                 Place::Intermediate => !(0x20..0x30).contains(&byte),
+                Place::SingleShift => true,
                 Place::Control => (0x40..0x7f).contains(&byte),
                 Place::String if byte == Self::ESCAPE => {
                     self.place = Place::StringEscape;
@@ -119,7 +140,7 @@ mod tests {
 
     #[test]
     fn sequences_come_whole_however_they_were_cut() {
-        let sent = b"one\x1b[1;2Htwo\x1b]7501;?\x1b\\\x1b(B\x1b7\x1b]0;title\x07end";
+        let sent = b"one\x1b[1;2Htwo\x1b]7501;?\x1b\\\x1b(B\x1b7\x1bOA\x1b]0;title\x07end";
         let expected = [
             Piece::Text(b"one".to_vec()),
             Piece::Sequence(b"\x1b[1;2H".to_vec()),
@@ -127,6 +148,7 @@ mod tests {
             Piece::Sequence(b"\x1b]7501;?\x1b\\".to_vec()),
             Piece::Sequence(b"\x1b(B".to_vec()),
             Piece::Sequence(b"\x1b7".to_vec()),
+            Piece::Sequence(b"\x1bOA".to_vec()),
             Piece::Sequence(b"\x1b]0;title\x07".to_vec()),
             Piece::Text(b"end".to_vec()),
         ];

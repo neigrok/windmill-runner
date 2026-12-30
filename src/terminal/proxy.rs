@@ -15,6 +15,7 @@ use crate::domain::status::{Handover, Link, Status};
 use crate::feeder::News;
 use crate::terminal::draft::Draft;
 use crate::terminal::screen::{Screen, Size};
+use crate::terminal::tty::Input;
 
 // A node on its way to the agent. It has arrived once the agent starts to work after it was typed.
 struct Message {
@@ -83,14 +84,13 @@ impl<W: Write> Proxy<W> {
     pub async fn run(
         mut self,
         command: Command,
-        keys: &mut UnboundedReceiver<Vec<u8>>,
-        sizes: UnboundedReceiver<Size>,
+        person: &mut Input,
         news: UnboundedReceiver<News>,
     ) -> io::Result<ExitStatus> {
         let entered = self.screen.enter();
         self.show(&entered)?;
 
-        let ended = self.join(command, keys, sizes, news).await;
+        let ended = self.join(command, person, news).await;
 
         let left = self.screen.leave();
         self.show(&left)?;
@@ -100,8 +100,7 @@ impl<W: Write> Proxy<W> {
     async fn join(
         &mut self,
         command: Command,
-        keys: &mut UnboundedReceiver<Vec<u8>>,
-        mut sizes: UnboundedReceiver<Size>,
+        person: &mut Input,
         mut news: UnboundedReceiver<News>,
     ) -> io::Result<ExitStatus> {
         let (pty, pts) = pty_process::open().map_err(io::Error::other)?;
@@ -143,14 +142,15 @@ impl<W: Write> Proxy<W> {
                     Err(_) => return child.wait().await,
                 },
                 // Keys wait while a node is being typed, or they would end up inside it.
-                Some(pressed) = keys.recv(), if return_at.is_none() => {
+                Some(pressed) = person.keys.recv(), if return_at.is_none() => {
                     if Self::SUSPEND.contains(&pressed.as_slice()) {
                         wake_at = Some(Instant::now() + Self::SUSPENDED);
                     }
                     self.draft.note(&pressed);
                     to_agent.extend(pressed);
                 }
-                Some(size) = sizes.recv() => {
+                Ok(()) = person.size.changed() => {
+                    let size = *person.size.borrow_and_update();
                     let resized = self.screen.resize(size);
                     self.show(&resized)?;
                     let inner = self.screen.inner();

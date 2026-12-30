@@ -12,6 +12,8 @@ pub struct Place {
     pub tree: TreeId,
     pub title: String,
     pub kind: KindLabel,
+    // The command that started the last agent.
+    pub agent: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -19,9 +21,11 @@ struct PlaceFile {
     tree: String,
     title: String,
     kind: String,
+    #[serde(default)]
+    agent: Option<String>,
 }
 
-// Which roadmap and kind were chosen last in each folder, so that they are asked for once.
+// What was chosen last in each folder, so that it is one Enter away the next time.
 pub struct Places {
     path: PathBuf,
 }
@@ -41,6 +45,7 @@ impl Places {
             tree: TreeId::new(&file.tree).ok()?,
             title: file.title,
             kind: KindLabel::new(&file.kind)?,
+            agent: file.agent,
         })
     }
 
@@ -50,6 +55,7 @@ impl Places {
             tree: place.tree.as_str().to_owned(),
             title: place.title.clone(),
             kind: place.kind.as_str().to_owned(),
+            agent: place.agent.clone(),
         };
         all.insert(folder.to_owned(), file);
 
@@ -78,6 +84,7 @@ mod tests {
             tree: TreeId::new(tree).unwrap(),
             title: "Synthetic roadmap".to_owned(),
             kind: KindLabel::new(kind).unwrap(),
+            agent: Some("claude --model opus".to_owned()),
         };
 
         places.save(Path::new("/one"), &place("t_1", "Developer")).unwrap();
@@ -92,5 +99,25 @@ mod tests {
             Some(place("t_2", "Designer"))
         );
         assert_eq!(places.find(Path::new("/three")), None);
+    }
+
+    #[test]
+    fn a_choice_from_before_agents_were_remembered_still_counts() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("places.json");
+        let kept = r#"{"/one": {"tree": "t_1", "title": "Original roadmap", "kind": "developer"}}"#;
+        fs::write(&path, kept).unwrap();
+
+        let place = Places::new(&path).find(Path::new("/one"));
+
+        assert_eq!(
+            place,
+            Some(Place {
+                tree: TreeId::new("t_1").unwrap(),
+                title: "Original roadmap".to_owned(),
+                kind: KindLabel::new("Developer").unwrap(),
+                agent: None,
+            })
+        );
     }
 }

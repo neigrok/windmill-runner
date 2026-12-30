@@ -156,10 +156,12 @@ impl Windmill {
 
         let signed_out = |error: SignInError| match error {
             SignInError::SignedOut => RoadmapsError::SignedOut,
-            SignInError::OAuth(_) | SignInError::Credentials(_) => RoadmapsError::Unanswered {
-                tool,
-                reason: error.to_string(),
-            },
+            SignInError::OAuth(_) | SignInError::Credentials(_) | SignInError::BrokenOff(_) => {
+                RoadmapsError::Unanswered {
+                    tool,
+                    reason: error.to_string(),
+                }
+            }
         };
         let request = self
             .http

@@ -17,6 +17,7 @@ use windmill_runner::feeder::Feeder;
 use windmill_runner::roadmaps::{RoadmapEntry, Roadmaps, RoadmapsError};
 use windmill_runner::terminal::proxy::Proxy;
 use windmill_runner::terminal::screen::Size;
+use windmill_runner::terminal::tty::Input;
 
 // A roadmap of two nodes in a folder. A node is complete once `<id>.done` is there.
 struct FolderRoadmap(PathBuf);
@@ -92,14 +93,23 @@ impl Shown {
 async fn run<P>(
     folder: &Path,
     script: &str,
-    person: impl FnOnce(Shown, UnboundedSender<Vec<u8>>, UnboundedSender<Size>) -> P,
+    person: impl FnOnce(Shown, UnboundedSender<Vec<u8>>, watch::Sender<Size>) -> P,
 ) -> (ExitStatus, String)
 where
     P: Future<Output = ()>,
 {
     let shown = Shown::default();
-    let (key_sender, mut keys) = unbounded_channel();
-    let (size_sender, sizes) = unbounded_channel();
+    let size = Size {
+        rows: 24,
+        columns: 100,
+    };
+    let (key_sender, keys) = unbounded_channel();
+    let (size_sender, size_seen) = watch::channel(size);
+    let mut input = Input {
+        keys,
+        size: size_seen,
+    };
+
     let (news_sender, news) = unbounded_channel();
     let (agent, agent_seen) = watch::channel(AgentState::default());
     let feeder = Feeder::new(
@@ -108,16 +118,12 @@ where
         KindLabel::new("Developer").unwrap(),
         Duration::from_millis(50),
     );
-    let size = Size {
-        rows: 24,
-        columns: 100,
-    };
     let proxy = Proxy::new(shown.clone(), size, false, "Synthetic roadmap", agent);
     let command = Command::new("/bin/sh").args(["-c", script]).current_dir(folder);
 
     let all = async {
         tokio::join!(
-            proxy.run(command, &mut keys, sizes, news),
+            proxy.run(command, &mut input, news),
             feeder.run(agent_seen, news_sender),
             person(shown.clone(), key_sender, size_sender),
         )
@@ -205,7 +211,7 @@ async fn keys_signals_and_the_windows_size_reach_the_agent() {
         echo resized
         while :; do sleep 0.05; done";
     let person =
-        async |shown: Shown, keys: UnboundedSender<Vec<u8>>, sizes: UnboundedSender<Size>| {
+        async |shown: Shown, keys: UnboundedSender<Vec<u8>>, sizes: watch::Sender<Size>| {
             shown.wait_for("23 100").await;
             let size = Size {
                 rows: 40,

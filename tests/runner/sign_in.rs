@@ -15,25 +15,19 @@ async fn a_person_who_says_yes_in_the_browser_is_signed_in() {
     let windmill = StandIn::new().await;
     let folder = tempfile::tempdir().unwrap();
     let store = CredentialStore::new(&folder.path().join("own/credentials.json"));
-    let login = Login::new(reqwest::Client::new(), &windmill.endpoint).await.unwrap();
-    let browser = reqwest::get(login.url().clone());
-
-    let (page, credentials) = tokio::join!(browser, login.finish());
-    let lock = store.lock().await.unwrap();
-    store
-        .save(
-            &lock,
-            &windmill.endpoint,
-            &credentials.unwrap_or_else(|error| panic!("{error}")),
-        )
-        .unwrap();
-    drop(lock);
-
     let sign_in = SignIn::new(reqwest::Client::new(), &windmill.endpoint, store);
+    assert!(!sign_in.is_there());
+
+    let login = sign_in.begin().await.unwrap();
+    let browser = reqwest::get(login.url().clone());
+    let (page, finished) = tokio::join!(browser, sign_in.finish(login));
+
+    finished.unwrap();
     assert_eq!(
         page.unwrap().text().await.unwrap(),
         "windmill-runner is signed in. You can close this page."
     );
+    assert!(sign_in.is_there());
     assert!(sign_in.token().await.is_ok_and(|token| token.as_str() == "access-1"));
 }
 
@@ -73,6 +67,28 @@ async fn a_token_that_ran_out_is_renewed_once_for_all_runners() {
 
     assert!(first.is_ok_and(|token| token.as_str() == "access-1"));
     assert!(second.is_ok_and(|token| token.as_str() == "access-1"));
+    assert_eq!(windmill.turns(), 1);
+}
+
+#[tokio::test]
+async fn a_renewal_that_nobody_waits_for_any_more_still_reaches_the_disk() {
+    let windmill = StandIn::new().await;
+    let folder = tempfile::tempdir().unwrap();
+    let store = windmill.sign_in(folder.path(), Duration::ZERO).await;
+    let sign_in = SignIn::new(reqwest::Client::new(), &windmill.endpoint, store);
+    let renewed_at_windmill = async {
+        while windmill.turns() == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+
+    tokio::select! {
+        _ = sign_in.token() => panic!("nobody turned away"),
+        () = renewed_at_windmill => {}
+    }
+    sign_in.settle().await;
+
+    assert!(sign_in.token().await.is_ok_and(|token| token.as_str() == "access-1"));
     assert_eq!(windmill.turns(), 1);
 }
 
